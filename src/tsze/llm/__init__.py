@@ -3,6 +3,7 @@
 from tsze.llm.chat_model import (
     ProviderChatModelAdapter,
     create_chat_model,
+    extract_thoughts,
     extract_token_usage,
     extract_visible_text,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "ToolCall",
     "ToolDefinition",
     "create_chat_model",
+    "extract_thoughts",
     "extract_token_usage",
     "extract_visible_text",
     "redact_secrets",

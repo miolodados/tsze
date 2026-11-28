@@ -65,6 +65,22 @@ def extract_visible_text(content: Any) -> str:
     return str(content).strip() if content is not None else ""
 
 
+def extract_thoughts(content: Any) -> list[str]:
+    """Extrai blocos de raciocínio interno (`thought=True` / `thinking`) de `AIMessage.content`."""
+    thoughts: list[str] = []
+    if isinstance(content, list):
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            is_thought = item.get("thought") is True or item.get("type") == "thinking"
+            if not is_thought:
+                continue
+            raw_txt = item.get("thinking") or item.get("text")
+            if isinstance(raw_txt, str) and raw_txt.strip():
+                thoughts.append(redact_secrets(raw_txt.strip()))
+    return thoughts
+
+
 def extract_token_usage(ai_message: AIMessage) -> int:
     """Lê de forma segura o total de tokens em `AIMessage.usage_metadata`."""
     meta = getattr(ai_message, "usage_metadata", None)
@@ -87,6 +103,7 @@ def create_chat_model(
     timeout: float = 60.0,
     max_retries: int = 5,
     allow_kaggle_secrets: bool = True,
+    include_thoughts: bool = False,
 ) -> BaseChatModel:
     """Instancia `ChatGoogleGenerativeAI` com leitura segura da chave de API.
 
@@ -102,6 +119,9 @@ def create_chat_model(
         raise LLMAuthError(
             "Chave de API ausente. Defina GEMINI_API_KEY, GOOGLE_API_KEY ou GOOGLE_AI_STUDIO."
         )
+    extra_kwargs: dict[str, Any] = {}
+    if include_thoughts:
+        extra_kwargs["include_thoughts"] = True
     return ChatGoogleGenerativeAI(
         model=model,
         google_api_key=resolved_key,
@@ -109,6 +129,7 @@ def create_chat_model(
         max_output_tokens=max_output_tokens,
         timeout=timeout,
         max_retries=max_retries,
+        **extra_kwargs,
     )
 
 

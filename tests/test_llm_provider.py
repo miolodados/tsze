@@ -20,6 +20,7 @@ from tsze.llm import (
     Message,
     MockLLMProvider,
     ToolDefinition,
+    extract_thoughts,
     extract_visible_text,
     redact_secrets,
     resolve_gemini_api_key,
@@ -261,3 +262,18 @@ def test_extract_visible_text_strips_langchain_thinking_blocks() -> None:
     assert cleaned == "Resumo oficial em português:\nComparecimento de 80,1%."
     assert "Internal English" not in cleaned
     assert extract_visible_text("Texto direto") == "Texto direto"
+
+    thoughts = extract_thoughts(
+        [
+            {
+                "type": "thinking",
+                "thinking": "Passo 1: usar chave AIzaSyFAKE_SECRET_DO_NOT_LEAK_1.",
+            },
+            {"text": "Passo 2: verificar turno.", "thought": True},
+            {"type": "text", "text": "Texto visível"},
+        ]
+    )
+    assert len(thoughts) == 2
+    assert "[REDACTED]" in thoughts[0]
+    assert "AIza" not in thoughts[0]
+    assert thoughts[1] == "Passo 2: verificar turno."

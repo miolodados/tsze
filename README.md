@@ -162,6 +162,7 @@ with DuckDBExecutor(dataset_root=Path("/caminho/para/tse-eleicoes-dados-v2"), ca
 - [docs/benchmark_report.md](docs/benchmark_report.md) — Relatório reproduzível do benchmark independente sobre os dados reais de 2026.
 - [notebooks/01_core_walkthrough_and_benchmark.ipynb](notebooks/01_core_walkthrough_and_benchmark.ipynb) — Walkthrough didático do core e do benchmark em CPU.
 - [notebooks/02_live_agent_evaluation_gemini_gemma.ipynb](notebooks/02_live_agent_evaluation_gemini_gemma.ipynb) — Avaliação ao vivo de 12 perguntas (fáceis, governança e difíceis multi-loop) comparando `gemini-flash-latest` e `gemma-4-26b-a4b-it`.
+- [notebooks/03_tsze_quick_demo_display.ipynb](notebooks/03_tsze_quick_demo_display.ipynb) — Demonstração rápida (3 perguntas) usando `display(agent.ask(...))` com renderização HTML e blocos retráteis de pensamento e ferramentas.
 - [notebooks/tsze_mvp_kaggle.ipynb](notebooks/tsze_mvp_kaggle.ipynb) — Notebook de referência ponta a ponta para Kaggle/Colab com outputs gravados.
 
 ---

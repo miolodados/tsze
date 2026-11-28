@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from tsze.agent.graph import build_tsze_graph, describe_graph_ascii
 from tsze.agent.prompts import PROMPT_VERSION, build_system_prompt
+from tsze.agent.render import render_answer_html
 from tsze.agent.tools import ToolRouter
 from tsze.agent.tracing import traceable
 from tsze.catalog.models import Catalog
@@ -67,6 +68,19 @@ class AgentAnswer:
     total_tokens: int
     trace: tuple[dict[str, object], ...] = field(default_factory=tuple)
     executed_sqls: tuple[str, ...] = field(default_factory=tuple)
+    thoughts: tuple[str, ...] = field(default_factory=tuple)
+
+    def to_html(self, *, show_thoughts: bool = True, show_tool_calls: bool = True) -> str:
+        """Renderiza a resposta em HTML rico com pensamento e ferramentas retráteis."""
+        return render_answer_html(
+            self,
+            show_thoughts=show_thoughts,
+            show_tool_calls=show_tool_calls,
+        )
+
+    def _repr_html_(self) -> str:
+        """Permite renderização automática via `display(agent.ask(...))` em notebooks."""
+        return self.to_html()
 
     def to_markdown(self) -> str:
         """Renderiza a resposta completa com SQL exato, tabela e transparência metodológica."""
@@ -199,6 +213,7 @@ class TSZeAgent:
         total_tokens: int,
         t0: float,
         trace: list[dict[str, object]],
+        thoughts: list[str] | None = None,
     ) -> AgentAnswer:
         res = router.last_query_result
         executed_sql = res.executed_sql if res is not None else None
@@ -232,6 +247,7 @@ class TSZeAgent:
             elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
             total_tokens=total_tokens,
             trace=tuple(trace),
+            thoughts=tuple(thoughts or ()),
         )
 
     @traceable(name="tsze.agent.ask", run_type="chain")
@@ -278,6 +294,7 @@ class TSZeAgent:
             "stop_status": None,
             "stop_reason": None,
             "trace": [],
+            "thoughts": [],
         }
 
         final_state = graph.invoke(
@@ -293,6 +310,7 @@ class TSZeAgent:
         total_tokens = int(final_state.get("total_tokens") or 0)
         blocked_hits = int(final_state.get("blocked_hits") or 0)
         trace = list(final_state.get("trace") or [])
+        thoughts = [str(t) for t in (final_state.get("thoughts") or [])]
         stop_status = final_state.get("stop_status")
         stop_reason = final_state.get("stop_reason")
 
@@ -307,6 +325,7 @@ class TSZeAgent:
                 total_tokens=total_tokens,
                 t0=t0,
                 trace=trace,
+                thoughts=thoughts,
             )
 
         last_msg = final_state["messages"][-1]
@@ -328,4 +347,5 @@ class TSZeAgent:
             total_tokens=total_tokens,
             t0=t0,
             trace=trace,
+            thoughts=thoughts,
         )

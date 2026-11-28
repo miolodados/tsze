@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 NOTEBOOKS = [
     REPO_ROOT / "notebooks" / "01_core_walkthrough_and_benchmark.ipynb",
     REPO_ROOT / "notebooks" / "02_live_agent_evaluation_gemini_gemma.ipynb",
+    REPO_ROOT / "notebooks" / "03_tsze_quick_demo_display.ipynb",
     REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb",
 ]
 

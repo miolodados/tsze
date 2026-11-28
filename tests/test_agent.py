@@ -268,3 +268,35 @@ def test_classify_llm_error_handles_quotas_and_auth_precisely() -> None:
 
     assert _classify_llm_error("503 UNAVAILABLE high demand") == ("UNAVAILABLE", True, None)
     assert _classify_llm_error("HTTP 403 PERMISSION_DENIED") == ("AUTH_ERROR", False, None)
+
+
+def test_agent_answer_html_and_repr_html_render_collapsed_sections(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "c1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            MockLLMProvider.text_response(
+                "### Resumo\n- Total de **2 turnos** com <script>alert(1)</script> seguro."
+            ),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask(
+            "Quantos turnos existem?"
+        )
+    html_out = ans._repr_html_()
+    assert "<details" in html_out
+    assert "Pensamento do TS-Zé" in html_out
+    assert "Chamadas de Ferramentas (1) &amp; SQL Executado (1)" in html_out
+    assert "run_query" in html_out
+    assert "<script>" not in html_out
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+    assert "<strong>2 turnos</strong>" in html_out

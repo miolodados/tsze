@@ -15,6 +15,7 @@ Arquitetura em camadas (visão geral):
 """
 
 from tsze.agent.loop import AgentAnswer, AgentConfig, AnswerStatus, TSZeAgent
+from tsze.agent.render import render_answer_html
 from tsze.agent.tracing import langsmith_status
 from tsze.benchmark.models import BenchmarkCase, BenchmarkReport, CaseCategory, CaseResult
 from tsze.benchmark.runner import BenchmarkRunner, load_default_benchmark_cases
@@ -30,7 +31,7 @@ from tsze.catalog.models import (
 from tsze.execution.duckdb_executor import DuckDBExecutor
 from tsze.execution.models import ExecutionError, ExecutionLimits, QueryResult
 from tsze.guidelines.methodology import get_methodological_guidelines
-from tsze.llm.chat_model import create_chat_model, extract_visible_text
+from tsze.llm.chat_model import create_chat_model, extract_thoughts, extract_visible_text
 from tsze.llm.gemini_provider import GeminiConfig, GeminiProvider, resolve_gemini_api_key
 from tsze.llm.mock_provider import MockLLMProvider
 from tsze.llm.protocol import (
@@ -96,11 +97,13 @@ __all__ = [
     "ToolDefinition",
     "ValidatedQuery",
     "create_chat_model",
+    "extract_thoughts",
     "extract_visible_text",
     "get_methodological_guidelines",
     "langsmith_status",
     "load_catalog",
     "load_default_catalog",
     "load_default_benchmark_cases",
+    "render_answer_html",
     "resolve_gemini_api_key",
 ]

@@ -48,7 +48,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from tsze.agent.tools import ToolRouter, build_langchain_tools
-from tsze.llm.chat_model import extract_token_usage
+from tsze.llm.chat_model import extract_thoughts, extract_token_usage
 from tsze.llm.gemini_provider import redact_secrets
 from tsze.llm.protocol import LLMError
 
@@ -117,6 +117,7 @@ class TSZeGraphState(TypedDict):
     stop_status: str | None
     stop_reason: str | None
     trace: list[dict[str, object]]
+    thoughts: list[str]
 
 
 def build_tsze_graph(
@@ -202,11 +203,14 @@ def build_tsze_graph(
         if not isinstance(ai_msg, AIMessage):
             ai_msg = AIMessage(content=str(ai_msg))
         added_tokens = extract_token_usage(ai_msg)
+        thoughts = list(state.get("thoughts") or [])
+        thoughts.extend(extract_thoughts(ai_msg.content))
         return {
             "messages": [ai_msg],
             "iterations": next_iter,
             "total_tokens": state["total_tokens"] + added_tokens,
             "trace": trace,
+            "thoughts": thoughts,
         }
 
     def tools_node(state: TSZeGraphState) -> dict[str, Any]:
@@ -260,14 +264,30 @@ def build_tsze_graph(
                     "error": f"Ferramenta desconhecida: '{name}'.",
                 }
 
-            trace.append(
-                {
-                    "iteration": state["iterations"],
-                    "tool": name,
-                    "ok": payload.get("ok"),
-                    "error_code": payload.get("error_code"),
-                }
-            )
+            args_preview = ""
+            if name == "run_query" and isinstance(args.get("sql"), str):
+                args_preview = redact_secrets(
+                    str(payload.get("executed_sql") or args["sql"]).strip()
+                )
+            elif name == "get_catalog":
+                tname = args.get("table_name")
+                args_preview = f"table_name={tname}" if tname else "catálogo resumido"
+
+            trace_entry: dict[str, object] = {
+                "iteration": state["iterations"],
+                "tool": name,
+                "ok": payload.get("ok"),
+                "error_code": payload.get("error_code"),
+            }
+            if args_preview:
+                trace_entry["args_preview"] = args_preview
+            if payload.get("row_count") is not None:
+                trace_entry["row_count"] = payload["row_count"]
+            if payload.get("elapsed_ms") is not None:
+                trace_entry["elapsed_ms"] = payload["elapsed_ms"]
+            if not payload.get("ok") and payload.get("error"):
+                trace_entry["message"] = redact_secrets(str(payload["error"])[:240])
+            trace.append(trace_entry)
             tool_messages.append(
                 ToolMessage(
                     content=ToolRouter.serialize_tool_result(payload),
