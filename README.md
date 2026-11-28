@@ -37,7 +37,7 @@ O **TS-Zé** recebe perguntas em português sobre as **Eleições Gerais Brasile
 |                 +-----------------------------------------------+            |
 |                 |               LLM INTERFACE (tsze.llm)                     |
 |                 |   Protocolo agnóstico (Messages, ToolCalls, TokenUsage)    |
-|                 |   ├── GeminiProvider (gemini-2.5-flash, retry 429/503)     |
+|                 |   ├── GeminiProvider (gemini-flash-latest, retry 429/503)   |
 |                 |   └── MockLLMProvider (testes offline determinísticos)     |
 +-----------------|------------------------------------------------------------+
                   |

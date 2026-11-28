@@ -20,6 +20,7 @@ from tsze.llm import (
     Message,
     MockLLMProvider,
     ToolDefinition,
+    redact_secrets,
     resolve_gemini_api_key,
 )
 
@@ -35,8 +36,10 @@ def test_mock_provider_satisfies_protocol() -> None:
 def test_gemini_provider_text_and_tool_call_and_secret_redaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("TSZE_GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.delenv("TSZE_GEMINI_MODEL", raising=False)
     fake_secret = "AIzaSyFAKE_SECRET_DO_NOT_LEAK_12345"
+    fake_aq_secret = "AQ.Ab8FAKE_KEY_DO_NOT_LEAK_67890"
+    assert redact_secrets(f"token={fake_aq_secret}") == "token=[REDACTED]"
 
     def _fake_transport(payload: dict) -> dict:
         if payload.get("tools"):

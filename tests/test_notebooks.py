@@ -14,7 +14,9 @@ NOTEBOOKS = [
 
 
 def test_notebooks_valid_compile_ptbr_and_secret_free() -> None:
-    secret_pattern = re.compile(r"(AIza[0-9A-Za-z\-_]{10,}|KGAT_[0-9A-Za-z]+|@hotmail\.com)")
+    secret_pattern = re.compile(
+        r"(AQ\.[0-9A-Za-z\-_]{10,}|AIza[0-9A-Za-z\-_]{10,}|KGAT_[0-9A-Za-z]+|@hotmail\.com)"
+    )
     for nb_path in NOTEBOOKS:
         assert nb_path.exists(), f"Notebook ausente: {nb_path}"
         raw = nb_path.read_text(encoding="utf-8")

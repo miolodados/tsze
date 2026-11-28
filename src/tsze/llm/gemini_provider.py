@@ -33,10 +33,10 @@ from tsze.llm.protocol import (
     ToolDefinition,
 )
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 GEMINI_REST_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
-_SECRET_PATTERN = re.compile(r"(AIza[0-9A-Za-z\-_]{10,}|key=[^&\s\"']+)")
+_SECRET_PATTERN = re.compile(r"(AQ\.[0-9A-Za-z\-_]{10,}|AIza[0-9A-Za-z\-_]{10,}|key=[^&\s\"']+)")
 
 
 def redact_secrets(text: str, known_secret: str | None = None) -> str:
