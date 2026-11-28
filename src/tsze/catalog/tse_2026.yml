@@ -1,0 +1,297 @@
+dataset_handle: "daniellmattos/tse-eleicoes-dados-v2"
+dataset_version: "2.0.0"
+schema_version: "2026.2.0"
+election_year: 2026
+license_name: "CC-BY-SA-4.0"
+source_repository: "https://github.com/miolodados/tse-eleicoes-dados"
+
+methodological_notes:
+  - "Todos os dados têm origem pública no Tribunal Superior Eleitoral (TSE), com redistribution_allowed=true (incluindo Comparecimento e Abstenção do Sistema ELO)."
+  - "O TS-Zé é estritamente consumidor somente-leitura: não transforma dados Bronze/Silver nem republica tabelas."
+  - "Nenhum dado identifica eleitores ou votos individuais (Zero PII; números de 5+ dígitos em logs foram mascarados como <ID_REDACTED>)."
+  - "Habilitações manuais, alertas de inatividade (45s), teclas indevidas e trocas de urna são eventos operacionais/técnicos e não comprovam irregularidade ou fraude."
+  - "Seções com clock drift da BIOS (ex.: timestamp 1970) possuem has_clock_drift=TRUE e observed_duration_sec=NULL para evitar médias distorcidas."
+
+tables:
+  - name: "gold_section_turn_summary"
+    layer: "gold"
+    parquet_glob: "gold/gold_section_turn_summary.parquet"
+    grain: "Uma seção eleitoral por ano e turno (election_year, turn, uf, municipio_code, zone_num, section_num) (~998 mil linhas)"
+    primary_key: ["election_year", "turn", "uf", "municipio_code", "zone_num", "section_num"]
+    description: "Fato analítico central (section_turn) unindo métricas operacionais/biométricas Silver da urna com comparecimento oficial do BU (Presidente), perfil cadastral, local georreferenciado, modelo de hardware e troca de urna."
+    governance:
+      source_family: "TSE ArqUrnaTot + Boletim de Urna + Detalhe Seção + Perfil Eleitorado + Locais + Correspondência Efetivada"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    limitations:
+      - "observed_duration_sec é NULL quando has_clock_drift é verdadeiro."
+      - "urna_model_desc provém de cargos estaduais (fact_detalhe_votacao_secao) e pode ser NULL em seções exclusivamente presidenciais (ex.: ZZ)."
+    columns:
+      - {name: "election_year", dtype: "SMALLINT", description: "Ano eleitoral oficial (2026).", nullable: false, is_key: true}
+      - {name: "turn", dtype: "TINYINT", description: "Turno eleitoral (1 ou 2).", nullable: false, is_key: true}
+      - {name: "uf", dtype: "VARCHAR", description: "Sigla da UF (AC..TO e ZZ para exterior).", nullable: false, is_key: true}
+      - {name: "municipio_code", dtype: "INTEGER", description: "Código TSE do município.", nullable: false, is_key: true}
+      - {name: "municipio_name", dtype: "VARCHAR", description: "Nome oficial do município.", nullable: true}
+      - {name: "zone_num", dtype: "SMALLINT", description: "Número da zona eleitoral.", nullable: false, is_key: true}
+      - {name: "section_num", dtype: "INTEGER", description: "Número da seção eleitoral.", nullable: false, is_key: true}
+      - {name: "local_votacao_num", dtype: "INTEGER", description: "Código do local de votação.", nullable: true}
+      - {name: "local_votacao_name", dtype: "VARCHAR", description: "Nome do local de votação.", nullable: true}
+      - {name: "latitude", dtype: "DOUBLE", description: "Latitude georreferenciada do local.", nullable: true}
+      - {name: "longitude", dtype: "DOUBLE", description: "Longitude georreferenciada do local.", nullable: true}
+      - {name: "urna_count", dtype: "INTEGER", description: "Quantidade distinta de urnas observadas na seção/turno.", nullable: false}
+      - {name: "session_final_state", dtype: "VARCHAR", description: "Estado consolidado da seção: CLOSED ou INCOMPLETE.", nullable: false}
+      - {name: "all_sessions_complete", dtype: "BOOLEAN", description: "Verdadeiro se todas as sessões encerraram normalmente (CLOSED).", nullable: false}
+      - {name: "has_contingency", dtype: "BOOLEAN", description: "Verdadeiro se houve evento de contingência na seção.", nullable: false}
+      - {name: "has_clock_drift", dtype: "BOOLEAN", description: "Verdadeiro se houve timestamp com reset de relógio da BIOS.", nullable: false}
+      - {name: "has_timestamp_regression", dtype: "BOOLEAN", description: "Verdadeiro se houve regressão temporal nos logs.", nullable: false}
+      - {name: "first_event_ts", dtype: "TIMESTAMP", description: "Timestamp do primeiro evento observado na seção.", nullable: true}
+      - {name: "last_event_ts", dtype: "TIMESTAMP", description: "Timestamp do último evento observado na seção.", nullable: true}
+      - {name: "observed_duration_sec", dtype: "BIGINT", description: "Janela observada entre primeiro e último evento em segundos (NULL se has_clock_drift=TRUE).", nullable: true}
+      - {name: "total_events", dtype: "BIGINT", description: "Total de eventos Silver da seção no turno.", nullable: false}
+      - {name: "classified_events", dtype: "BIGINT", description: "Total de eventos classificados semanticamente.", nullable: false}
+      - {name: "unknown_events", dtype: "BIGINT", description: "Total de eventos fora do catálogo semântico.", nullable: false}
+      - {name: "voter_enabled_events", dtype: "BIGINT", description: "Total de eventos VOTER_ENABLED.", nullable: false}
+      - {name: "voter_cycles", dtype: "BIGINT", description: "Ciclos completos de votação computados (VOTER_VOTE_COMPUTED).", nullable: false}
+      - {name: "biometric_attempt_events", dtype: "BIGINT", description: "Total de eventos BIOMETRIC_READ_ATTEMPT.", nullable: false}
+      - {name: "biometric_recognized_events", dtype: "BIGINT", description: "Total de reconhecimentos biométricos bem-sucedidos.", nullable: false}
+      - {name: "biometric_not_recognized_events", dtype: "BIGINT", description: "Total de falhas ou timeouts na leitura biométrica.", nullable: false}
+      - {name: "no_biometric_registered_events", dtype: "BIGINT", description: "Total de habilitações para eleitor sem biometria cadastrada.", nullable: false}
+      - {name: "manual_enable_events", dtype: "BIGINT", description: "Total de habilitações manuais pelo mesário.", nullable: false}
+      - {name: "inactivity_timeout_events", dtype: "BIGINT", description: "Total de alertas por inatividade de 45s.", nullable: false}
+      - {name: "invalid_key_events", dtype: "BIGINT", description: "Total de acionamentos de tecla inválida.", nullable: false}
+      - {name: "biometric_recognition_rate_pct", dtype: "DOUBLE", description: "Taxa percentual de reconhecimento biométrico na seção.", nullable: true}
+      - {name: "manual_enable_rate_pct", dtype: "DOUBLE", description: "Percentual de habilitação manual em relação a voter_cycles.", nullable: true}
+      - {name: "qt_aptos", dtype: "BIGINT", description: "Eleitores aptos oficiais no Boletim de Urna (Presidente).", nullable: true}
+      - {name: "qt_comparecimento", dtype: "BIGINT", description: "Comparecimento oficial no Boletim de Urna (Presidente).", nullable: true}
+      - {name: "qt_abstencoes", dtype: "BIGINT", description: "Abstenções oficiais no Boletim de Urna (Presidente).", nullable: true}
+      - {name: "qt_elei_biom_sem_habilitacao", dtype: "BIGINT", description: "Eleitores com biometria sem habilitação biométrica segundo o BU.", nullable: true}
+      - {name: "turnout_rate_pct", dtype: "DOUBLE", description: "Taxa oficial de comparecimento (qt_comparecimento / qt_aptos * 100).", nullable: true}
+      - {name: "urna_model_desc", dtype: "VARCHAR", description: "Modelo de hardware da urna eletrônica (ex.: UE2020, UE2022).", nullable: true}
+      - {name: "qt_eleitores_perfil", dtype: "BIGINT", description: "Eleitores cadastrados no perfil sociodemográfico da seção.", nullable: true}
+      - {name: "qt_eleitores_biometria", dtype: "BIGINT", description: "Eleitores cadastrados com biometria na seção.", nullable: true}
+      - {name: "biometria_coverage_pct", dtype: "DOUBLE", description: "Cobertura percentual de biometria cadastrada na seção.", nullable: true}
+      - {name: "qt_eleitores_deficiencia", dtype: "BIGINT", description: "Eleitores com deficiência declarada na seção.", nullable: true}
+      - {name: "corresp_urna_swapped", dtype: "BOOLEAN", description: "Verdadeiro se urna efetivada divergiu da esperada.", nullable: true}
+      - {name: "corresp_divergence_type", dtype: "VARCHAR", description: "Tipo de divergência na correspondência efetivada.", nullable: true}
+
+  - name: "gold_municipality_turn_summary"
+    layer: "gold"
+    parquet_glob: "gold/gold_municipality_turn_summary.parquet"
+    grain: "Um município por ano, turno e UF (election_year, turn, uf, municipio_code) (~11 mil linhas)"
+    primary_key: ["election_year", "turn", "uf", "municipio_code"]
+    description: "Consolidação municipal dos indicadores operacionais, biométricos, de comparecimento oficial (BU Presidente) e de troca de urnas."
+    governance:
+      source_family: "Derivada de gold_section_turn_summary (Silver + Bronze TSE)"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    limitations:
+      - "avg_observed_duration_sec ignora seções com clock drift (observed_duration_sec IS NULL)."
+    columns:
+      - {name: "election_year", dtype: "SMALLINT", description: "Ano eleitoral oficial (2026).", nullable: false, is_key: true}
+      - {name: "turn", dtype: "TINYINT", description: "Turno eleitoral (1 ou 2).", nullable: false, is_key: true}
+      - {name: "uf", dtype: "VARCHAR", description: "Sigla da UF (AC..TO e ZZ).", nullable: false, is_key: true}
+      - {name: "municipio_code", dtype: "INTEGER", description: "Código TSE do município.", nullable: false, is_key: true}
+      - {name: "municipio_name", dtype: "VARCHAR", description: "Nome oficial do município.", nullable: true}
+      - {name: "section_count", dtype: "BIGINT", description: "Quantidade de seções observadas no município/turno.", nullable: false}
+      - {name: "closed_section_count", dtype: "BIGINT", description: "Quantidade de seções encerradas normalmente (CLOSED).", nullable: false}
+      - {name: "urna_swapped_count", dtype: "BIGINT", description: "Quantidade de seções com troca de urna detectada.", nullable: false}
+      - {name: "clock_drift_section_count", dtype: "BIGINT", description: "Quantidade de seções com clock drift na BIOS.", nullable: false}
+      - {name: "qt_aptos", dtype: "BIGINT", description: "Total de eleitores aptos no município (BU Presidente).", nullable: true}
+      - {name: "qt_comparecimento", dtype: "BIGINT", description: "Comparecimento oficial consolidado no município.", nullable: true}
+      - {name: "qt_abstencoes", dtype: "BIGINT", description: "Abstenções oficiais consolidadas no município.", nullable: true}
+      - {name: "turnout_rate_pct", dtype: "DOUBLE", description: "Taxa oficial de comparecimento municipal (%).", nullable: true}
+      - {name: "voter_cycles", dtype: "BIGINT", description: "Total de ciclos de voto computados nos logs do município.", nullable: false}
+      - {name: "total_events", dtype: "BIGINT", description: "Total de eventos Silver registrados no município.", nullable: false}
+      - {name: "biometric_attempt_events", dtype: "BIGINT", description: "Total de tentativas biométricas registradas nos logs.", nullable: false}
+      - {name: "biometric_recognized_events", dtype: "BIGINT", description: "Total de reconhecimentos biométricos positivos.", nullable: false}
+      - {name: "manual_enable_events", dtype: "BIGINT", description: "Total de habilitações manuais pelo mesário.", nullable: false}
+      - {name: "inactivity_timeout_events", dtype: "BIGINT", description: "Total de eventos de inatividade de 45s.", nullable: false}
+      - {name: "invalid_key_events", dtype: "BIGINT", description: "Total de teclas indevidas/inválidas pressionadas.", nullable: false}
+      - {name: "biometric_recognition_rate_pct", dtype: "DOUBLE", description: "Taxa agregada de reconhecimento biométrico municipal (%).", nullable: true}
+      - {name: "manual_enable_rate_pct", dtype: "DOUBLE", description: "Percentual municipal de habilitações manuais (%).", nullable: true}
+      - {name: "avg_observed_duration_sec", dtype: "DOUBLE", description: "Duração média observada das sessões válidas em segundos.", nullable: true}
+      - {name: "qt_eleitores_perfil", dtype: "BIGINT", description: "Eleitores cadastrados no perfil sociodemográfico do município.", nullable: true}
+      - {name: "qt_eleitores_biometria", dtype: "BIGINT", description: "Eleitores cadastrados com biometria no município.", nullable: true}
+      - {name: "biometria_coverage_pct", dtype: "DOUBLE", description: "Cobertura biométrica cadastral do município (%).", nullable: true}
+      - {name: "qt_eleitores_deficiencia", dtype: "BIGINT", description: "Eleitores com deficiência declarada no município.", nullable: true}
+
+  - name: "gold_event_distribution"
+    layer: "gold"
+    parquet_glob: "gold/gold_event_distribution.parquet"
+    grain: "Um código de evento por turno e UF (event_code, turn, uf)"
+    primary_key: ["event_code", "turn", "uf"]
+    description: "Frequência absoluta, percentual por UF/turno e contagem de clock drift de cada evento semântico da urna."
+    governance:
+      source_family: "Silver fact_urna_event (derivada dos logs públicos TSE)"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "event_code", dtype: "VARCHAR", description: "Código semântico canônico do evento (ou UNKNOWN_EVENT).", nullable: false, is_key: true}
+      - {name: "turn", dtype: "TINYINT", description: "Turno eleitoral (1 ou 2).", nullable: false, is_key: true}
+      - {name: "uf", dtype: "VARCHAR", description: "Sigla da Unidade Federativa.", nullable: false, is_key: true}
+      - {name: "event_count", dtype: "BIGINT", description: "Quantidade de ocorrências do evento na UF/turno.", nullable: false}
+      - {name: "total_uf_events", dtype: "BIGINT", description: "Total de eventos registrados na UF/turno.", nullable: false}
+      - {name: "percentage", dtype: "DOUBLE", description: "Participação percentual do evento sobre a UF/turno.", nullable: false}
+      - {name: "clock_drift_count", dtype: "BIGINT", description: "Quantidade de ocorrências do evento com clock drift.", nullable: false}
+
+  - name: "gold_session_completeness"
+    layer: "gold"
+    parquet_glob: "gold/gold_session_completeness.parquet"
+    grain: "Um estado final de sessão por turno e UF (turn, uf, final_state)"
+    primary_key: ["turn", "uf", "final_state"]
+    description: "Indicadores de completude de sessões de votação (CLOSED vs INCOMPLETE), contingências e ciclos de eleitores por UF e turno."
+    governance:
+      source_family: "Silver fact_voting_session (máquina de estados v1.0.0)"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "turn", dtype: "TINYINT", description: "Turno eleitoral (1 ou 2).", nullable: false, is_key: true}
+      - {name: "uf", dtype: "VARCHAR", description: "Sigla da Unidade Federativa.", nullable: false, is_key: true}
+      - {name: "final_state", dtype: "VARCHAR", description: "Estado final da sessão (CLOSED ou INCOMPLETE).", nullable: false, is_key: true}
+      - {name: "session_count", dtype: "BIGINT", description: "Quantidade de sessões neste estado.", nullable: false}
+      - {name: "total_sessions_uf", dtype: "BIGINT", description: "Total de sessões na UF e turno.", nullable: false}
+      - {name: "state_share_pct", dtype: "DOUBLE", description: "Percentual deste estado sobre o total da UF.", nullable: false}
+      - {name: "completion_rate", dtype: "DOUBLE", description: "Taxa de fechamento regular (CLOSED) da UF em %.", nullable: false}
+      - {name: "contingency_session_count", dtype: "BIGINT", description: "Sessões deste grupo com ao menos um evento de contingência.", nullable: false}
+      - {name: "total_voter_cycles", dtype: "BIGINT", description: "Soma de votos computados nos logs do grupo.", nullable: false}
+      - {name: "avg_voter_cycles", dtype: "DOUBLE", description: "Média de votos computados por sessão.", nullable: false}
+      - {name: "min_voter_cycles", dtype: "INTEGER", description: "Mínimo de votos computados em uma sessão.", nullable: false}
+      - {name: "max_voter_cycles", dtype: "INTEGER", description: "Máximo de votos computados em uma sessão.", nullable: false}
+      - {name: "total_events", dtype: "BIGINT", description: "Total de eventos de log processados no grupo.", nullable: false}
+
+  - name: "gold_biometric_attempts"
+    layer: "gold"
+    parquet_glob: "gold/gold_biometric_attempts.parquet"
+    grain: "Um número ordinal de tentativa biométrica por turno e UF (turn, uf, biometric_attempt_num)"
+    primary_key: ["turn", "uf", "biometric_attempt_num"]
+    description: "Distribuição e curva acumulada de tentativas ordinais de leitura biométrica por turno e UF."
+    governance:
+      source_family: "Silver fact_urna_event (filtro biometric_attempt_num > 0)"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "turn", dtype: "TINYINT", description: "Turno eleitoral (1 ou 2).", nullable: false, is_key: true}
+      - {name: "uf", dtype: "VARCHAR", description: "Sigla da UF.", nullable: false, is_key: true}
+      - {name: "biometric_attempt_num", dtype: "TINYINT", description: "Ordem da tentativa biométrica (1, 2, 3, 4...).", nullable: false, is_key: true}
+      - {name: "attempt_count", dtype: "BIGINT", description: "Quantidade de eventos desta tentativa.", nullable: false}
+      - {name: "total_attempts_uf", dtype: "BIGINT", description: "Total de tentativas biométricas numeradas na UF/turno.", nullable: false}
+      - {name: "percentage", dtype: "DOUBLE", description: "Proporção percentual desta tentativa.", nullable: false}
+      - {name: "cumulative_count", dtype: "BIGINT", description: "Soma acumulada até esta tentativa.", nullable: false}
+      - {name: "cumulative_share", dtype: "DOUBLE", description: "Percentual acumulado até esta tentativa.", nullable: false}
+
+  - name: "fact_voting_session"
+    layer: "silver"
+    parquet_glob: "silver/fact_voting_session/**/*.parquet"
+    grain: "Uma sessão de votação por urna eletrônica e turno (election_year, turn, uf, municipio_code, zone_num, section_num, urna_serial)"
+    primary_key: ["election_year", "turn", "uf", "municipio_code", "zone_num", "section_num", "urna_serial"]
+    description: "Sessões eleitorais reconstruídas deterministicamente pela máquina de estados v1.0.0 a partir dos logs da urna."
+    governance:
+      source_family: "Logs públicos de urna TSE (Silver fact_urna_event)"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "election_year", dtype: "SMALLINT", description: "Ano eleitoral (2026).", nullable: false, is_key: true}
+      - {name: "turn", dtype: "TINYINT", description: "Turno (1 ou 2).", nullable: false, is_key: true}
+      - {name: "uf", dtype: "VARCHAR", description: "Sigla da UF.", nullable: false, is_key: true}
+      - {name: "municipio_code", dtype: "INTEGER", description: "Código TSE do município.", nullable: false, is_key: true}
+      - {name: "zone_num", dtype: "SMALLINT", description: "Zona eleitoral.", nullable: false, is_key: true}
+      - {name: "section_num", dtype: "INTEGER", description: "Seção eleitoral.", nullable: false, is_key: true}
+      - {name: "urna_serial", dtype: "VARCHAR", description: "Número de série da urna eletrônica.", nullable: false, is_key: true}
+      - {name: "first_event_ts", dtype: "TIMESTAMP", description: "Timestamp do primeiro evento da sessão.", nullable: true}
+      - {name: "last_event_ts", dtype: "TIMESTAMP", description: "Timestamp do último evento da sessão.", nullable: true}
+      - {name: "final_state", dtype: "VARCHAR", description: "Estado terminal: CLOSED ou INCOMPLETE.", nullable: false}
+      - {name: "is_complete", dtype: "BOOLEAN", description: "Verdadeiro se final_state == CLOSED.", nullable: false}
+      - {name: "has_contingency", dtype: "BOOLEAN", description: "Verdadeiro se ocorreu evento de contingência.", nullable: false}
+      - {name: "voter_cycles", dtype: "INTEGER", description: "Total de votos computados na sessão.", nullable: false}
+      - {name: "event_count", dtype: "INTEGER", description: "Total de eventos de log da sessão.", nullable: false}
+      - {name: "state_machine_version", dtype: "VARCHAR", description: "Versão da máquina de estados (1.0.0).", nullable: false}
+
+  - name: "dim_election"
+    layer: "silver"
+    parquet_glob: "silver/dim_election/**/*.parquet"
+    grain: "Um registro por ano e turno (election_year, turn)"
+    primary_key: ["election_year", "turn"]
+    description: "Dimensão conformada de eleições e turnos de 2026."
+    governance:
+      source_family: "Calendário oficial TSE 2026"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "election_year", dtype: "SMALLINT", description: "Ano eleitoral (2026).", nullable: false, is_key: true}
+      - {name: "turn", dtype: "TINYINT", description: "Turno eleitoral (1 ou 2).", nullable: false, is_key: true}
+      - {name: "election_label", dtype: "VARCHAR", description: "Rótulo descritivo oficial do turno.", nullable: false}
+      - {name: "election_date_turn1", dtype: "VARCHAR", description: "Data do 1º turno (2026-10-04).", nullable: false}
+      - {name: "election_date_turn2", dtype: "VARCHAR", description: "Data do 2º turno (2026-10-25).", nullable: false}
+      - {name: "cd_pleito_turn1", dtype: "INTEGER", description: "Código do pleito no 1º turno (3220).", nullable: false}
+
+  - name: "dim_cargo"
+    layer: "silver"
+    parquet_glob: "silver/dim_cargo/**/*.parquet"
+    grain: "Um cargo eletivo (cd_cargo)"
+    primary_key: ["cd_cargo"]
+    description: "Dimensão conformada dos códigos e nomes de cargos eletivos das Eleições 2026."
+    governance:
+      source_family: "TSE Resultados / Boletim de Urna 2026"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "cd_cargo", dtype: "INTEGER", description: "Código numérico TSE do cargo.", nullable: false, is_key: true}
+      - {name: "ds_cargo", dtype: "VARCHAR", description: "Descrição do cargo eletivo.", nullable: false}
+
+  - name: "dim_partido"
+    layer: "silver"
+    parquet_glob: "silver/dim_partido/**/*.parquet"
+    grain: "Um partido político (cd_partido)"
+    primary_key: ["cd_partido"]
+    description: "Dimensão conformada das agremiações partidárias participantes de 2026."
+    governance:
+      source_family: "TSE Dimensão de Partidos 2026"
+      origin_url: "https://dadosabertos.tse.jus.br"
+      redistribution_allowed: true
+      attribution: "Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)"
+    columns:
+      - {name: "cd_partido", dtype: "INTEGER", description: "Número de legenda do partido.", nullable: false, is_key: true}
+      - {name: "sg_partido", dtype: "VARCHAR", description: "Sigla oficial do partido.", nullable: false}
+      - {name: "nm_partido", dtype: "VARCHAR", description: "Nome completo do partido.", nullable: false}
+
+metrics:
+  - name: "turnout_rate_nacional_pct"
+    table: "gold_municipality_turn_summary"
+    expression: "ROUND(SUM(qt_comparecimento) * 100.0 / NULLIF(SUM(qt_aptos), 0), 2)"
+    description: "Taxa agregada de comparecimento oficial ponderada por eleitores aptos."
+    caveat: "Utilize soma ponderada (SUM(comp)/SUM(aptos)), nunca média simples de turnout_rate_pct."
+
+  - name: "biometric_recognition_rate_pct"
+    table: "gold_municipality_turn_summary"
+    expression: "ROUND(SUM(biometric_recognized_events) * 100.0 / NULLIF(SUM(biometric_attempt_events), 0), 2)"
+    description: "Razão entre reconhecimentos biométricos e tentativas de leitura registradas."
+
+  - name: "session_completion_rate_pct"
+    table: "gold_session_completeness"
+    expression: "ROUND(SUM(CASE WHEN final_state = 'CLOSED' THEN session_count ELSE 0 END) * 100.0 / NULLIF(SUM(session_count), 0), 4)"
+    description: "Percentual de sessões encerradas normalmente (CLOSED) sobre o total de sessões."
+
+relations:
+  - from_table: "gold_section_turn_summary"
+    to_table: "dim_election"
+    join_keys: ["election_year", "turn"]
+    cardinality: "N:1"
+    description: "Associa cada seção ao rótulo oficial e datas do turno."
+  - from_table: "gold_municipality_turn_summary"
+    to_table: "dim_election"
+    join_keys: ["election_year", "turn"]
+    cardinality: "N:1"
+    description: "Associa cada município/turno à dimensão de eleições."
+  - from_table: "fact_voting_session"
+    to_table: "gold_section_turn_summary"
+    join_keys: ["election_year", "turn", "uf", "municipio_code", "zone_num", "section_num"]
+    cardinality: "N:1"
+    description: "Relaciona sessões individuais de urna (serial) ao resumo consolidado por seção × turno."

@@ -1,0 +1,73 @@
+"""Testes positivos, negativos e adversariais para o validador SQL AST (Phase 1 — #2)."""
+
+from __future__ import annotations
+
+import pytest
+
+from tsze.catalog import load_default_catalog
+from tsze.sql import SQLPolicy, SQLValidationError, SQLValidator
+
+
+@pytest.fixture()
+def validator() -> SQLValidator:
+    catalog = load_default_catalog()
+    policy = SQLPolicy.from_catalog(catalog, max_rows=50)
+    return SQLValidator(policy)
+
+
+def test_valid_select_cte_union_and_limit_enforced(validator: SQLValidator) -> None:
+    q1 = validator.validate(
+        "SELECT uf, SUM(qt_comparecimento) AS comp "
+        "FROM gold_municipality_turn_summary WHERE turn = 1 GROUP BY uf ORDER BY comp DESC"
+    )
+    assert q1.tables_used == ("gold_municipality_turn_summary",)
+    assert q1.limit_enforced is True
+    assert q1.applied_limit == 50
+    assert "LIMIT 50" in q1.sql
+
+    # LIMIT maior que max_rows é reduzido automaticamente
+    q2 = validator.validate("SELECT * FROM dim_cargo LIMIT 999")
+    assert q2.limit_enforced is True
+    assert q2.applied_limit == 50
+
+    # LIMIT menor é preservado
+    q3 = validator.validate("SELECT * FROM dim_cargo LIMIT 5")
+    assert q3.limit_enforced is False
+    assert q3.applied_limit == 5
+
+    # CTEs locais não falham como tabelas inexistentes
+    q4 = validator.validate(
+        "WITH agg AS (SELECT turn, COUNT(*) AS n FROM gold_section_turn_summary GROUP BY turn) "
+        "SELECT a.turn, e.election_label, a.n FROM agg a JOIN dim_election e ON a.turn = e.turn"
+    )
+    assert set(q4.tables_used) == {"gold_section_turn_summary", "dim_election"}
+
+
+@pytest.mark.parametrize(
+    "bad_sql,expected_code",
+    [
+        ("", "EMPTY_SQL"),
+        ("DROP TABLE gold_section_turn_summary", "FORBIDDEN_STATEMENT"),
+        ("DELETE FROM gold_section_turn_summary WHERE turn = 1", "FORBIDDEN_STATEMENT"),
+        ("INSERT INTO dim_cargo VALUES (99, 'X')", "FORBIDDEN_STATEMENT"),
+        ("UPDATE dim_cargo SET ds_cargo = 'X'", "FORBIDDEN_STATEMENT"),
+        ("PRAGMA database_list", "FORBIDDEN_STATEMENT"),
+        ("ATTACH '/tmp/evil.db' AS evil", "FORBIDDEN_STATEMENT"),
+        ("COPY gold_section_turn_summary TO '/tmp/out.parquet'", "FORBIDDEN_STATEMENT"),
+        ("SELECT 1 FROM dim_cargo; DROP TABLE dim_cargo", "MULTI_STATEMENT"),
+        ("SELECT * FROM tabela_nao_autorizada", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM main.gold_section_turn_summary", "FORBIDDEN_SCHEMA_QUALIFIER"),
+        ("SELECT * FROM read_parquet('/etc/passwd')", "FORBIDDEN_FUNCTION"),
+        ("SELECT * FROM read_csv('/etc/passwd')", "FORBIDDEN_FUNCTION"),
+        ("SELECT * FROM glob('/etc/*')", "FORBIDDEN_FUNCTION"),
+        ("SELECT getenv('GEMINI_API_KEY') FROM dim_election", "FORBIDDEN_FUNCTION"),
+        ("SELECT current_setting('allowed_directories') FROM dim_election", "FORBIDDEN_FUNCTION"),
+        ("SELECT 1 FROM dim_election LIMIT -1", "INVALID_LIMIT"),
+    ],
+)
+def test_negative_and_adversarial_sql_blocked(
+    validator: SQLValidator, bad_sql: str, expected_code: str
+) -> None:
+    with pytest.raises(SQLValidationError) as exc_info:
+        validator.validate(bad_sql)
+    assert exc_info.value.code == expected_code
