@@ -130,7 +130,7 @@ def test_local_model_registry_and_commands() -> None:
     assert cmd[:3] == ["vllm", "serve", "openai/gpt-oss-20b"]
     assert "--enable-auto-tool-choice" in cmd and "8123" in cmd
     assert "--tool-call-parser" in cmd and "--reasoning-parser" in cmd
-    assert "--quantization" in build_vllm_command(get_local_model("gemma-4-26b-a4b-it"))
+    assert "--quantization" in build_vllm_command(get_local_model("qwen3-30b-a3b-instruct"))
     llama = build_llamacpp_command("/tmp/m.gguf", served_name="x", threads=22)
     assert llama[0] == "llama-server" and "--jinja" in llama and "22" in llama
 
@@ -151,3 +151,36 @@ def test_stage_dataset_subset_copies_only_catalog_tables_and_never_drive(
         stage_dataset_subset(mini_dataset_root, "/content/drive/MyDrive/x", catalog)
     with pytest.raises(FileNotFoundError):
         stage_dataset_subset(tmp_path / "vazio", tmp_path / "s2", catalog)
+
+
+def test_tool_schema_validation_error_returns_tool_message_and_self_repairs(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "q1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "bad_chart",
+                    "make_chart",
+                    {"kind": "bar", "x": "turn", "y": ["n"], "series": ["bad_list"]},
+                )
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall("ok_chart", "make_chart", {"kind": "bar", "x": "turn", "y": ["n"]})
+            ),
+            MockLLMProvider.text_response("Gráfico corrigido após erro de argumento."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask("Gráfico por turno")
+    assert ans.status == AnswerStatus.ANSWERED
+    assert len(ans.charts) == 1
+    assert any(t.get("error_code") == "INVALID_ARGUMENTS" for t in ans.trace)

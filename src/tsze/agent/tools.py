@@ -293,11 +293,15 @@ def build_langchain_tools(router: ToolRouter) -> list[BaseTool]:
     def make_chart(
         kind: str,
         x: str,
-        y: list[str],
+        y: list[str] | str,
         title: str = "",
         series: str | None = None,
     ) -> str:
-        """Gera gráfico (bar|barh|line|hist|scatter) do último run_query; só nomes de colunas."""
+        """Gera gráfico (bar|barh|line|hist|scatter) do último run_query.
+
+        Use `y` com 1+ colunas numéricas (para barras agrupadas, passe 2+ colunas em `y` e deixe
+        `series` vazio; use `series` apenas quando houver 1 única coluna de agrupamento em `str`).
+        """
         args: dict[str, Any] = {"kind": kind, "x": x, "y": y, "title": title}
         if series:
             args["series"] = series

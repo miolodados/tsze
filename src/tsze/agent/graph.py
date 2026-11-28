@@ -270,8 +270,15 @@ def build_tsze_graph(
             seen.append(sig)
             calls_used += 1
             if name in tool_map:
-                raw_out = tool_map[name].invoke(args)
-                payload = json.loads(raw_out) if isinstance(raw_out, str) else dict(raw_out)
+                try:
+                    raw_out = tool_map[name].invoke(args)
+                    payload = json.loads(raw_out) if isinstance(raw_out, str) else dict(raw_out)
+                except Exception as exc:
+                    payload = {
+                        "ok": False,
+                        "error_code": "INVALID_ARGUMENTS",
+                        "error": redact_secrets(str(exc)[:400]),
+                    }
             else:
                 payload = {
                     "ok": False,
