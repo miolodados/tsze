@@ -133,3 +133,21 @@ def test_local_model_registry_and_commands() -> None:
     assert "--quantization" in build_vllm_command(get_local_model("gemma-4-26b-a4b-it"))
     llama = build_llamacpp_command("/tmp/m.gguf", served_name="x", threads=22)
     assert llama[0] == "llama-server" and "--jinja" in llama and "22" in llama
+
+
+def test_stage_dataset_subset_copies_only_catalog_tables_and_never_drive(
+    mini_dataset_root: Path, tmp_path: Path
+) -> None:
+    from tsze.execution.staging import stage_dataset_subset
+
+    catalog = load_default_catalog()
+    stats = stage_dataset_subset(mini_dataset_root, tmp_path / "stage", catalog)
+    assert stats["tables"] == len(catalog.tables) and stats["files"] >= stats["tables"]
+    again = stage_dataset_subset(mini_dataset_root, tmp_path / "stage", catalog)
+    assert again["files"] == 0 and again["skipped"] == stats["files"]
+    with DuckDBExecutor(dataset_root=tmp_path / "stage", catalog=catalog) as ex:
+        assert ex is not None
+    with pytest.raises(ValueError):
+        stage_dataset_subset(mini_dataset_root, "/content/drive/MyDrive/x", catalog)
+    with pytest.raises(FileNotFoundError):
+        stage_dataset_subset(tmp_path / "vazio", tmp_path / "s2", catalog)
