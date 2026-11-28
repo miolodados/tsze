@@ -1,7 +1,14 @@
 """Subpacote de abstração de LLM e adaptadores."""
 
+from tsze.llm.chat_model import (
+    ProviderChatModelAdapter,
+    create_chat_model,
+    extract_token_usage,
+    extract_visible_text,
+)
 from tsze.llm.gemini_provider import (
     DEFAULT_GEMINI_MODEL,
+    RECOMMENDED_MODELS,
     GeminiConfig,
     GeminiProvider,
     redact_secrets,
@@ -39,9 +46,14 @@ __all__ = [
     "LLMUnavailableError",
     "Message",
     "MockLLMProvider",
+    "ProviderChatModelAdapter",
+    "RECOMMENDED_MODELS",
     "TokenUsage",
     "ToolCall",
     "ToolDefinition",
+    "create_chat_model",
+    "extract_token_usage",
+    "extract_visible_text",
     "redact_secrets",
     "resolve_gemini_api_key",
 ]

@@ -20,6 +20,7 @@ from tsze.llm import (
     Message,
     MockLLMProvider,
     ToolDefinition,
+    extract_visible_text,
     redact_secrets,
     resolve_gemini_api_key,
 )
@@ -124,7 +125,12 @@ def test_gemini_raises_auth_and_malformed_and_http_errors_without_leaking_key(
 ) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_AI_STUDIO", raising=False)
     assert resolve_gemini_api_key(allow_kaggle_secrets=False) is None
+
+    monkeypatch.setenv("GOOGLE_AI_STUDIO", "AQ.Ab8ENV_FALLBACK_TEST_12345")
+    assert resolve_gemini_api_key(allow_kaggle_secrets=False) == "AQ.Ab8ENV_FALLBACK_TEST_12345"
+    monkeypatch.delenv("GOOGLE_AI_STUDIO", raising=False)
 
     with pytest.raises(LLMAuthError):
         GeminiProvider.from_env(allow_kaggle_secrets=False)
@@ -153,3 +159,105 @@ def test_gemini_raises_auth_and_malformed_and_http_errors_without_leaking_key(
     with pytest.raises(LLMAuthError) as exc_info:
         p.generate([Message(role="user", content="oi")])
     assert secret not in str(exc_info.value)
+
+
+def test_gemini_thought_filtering_and_thought_signature_roundtrip() -> None:
+    captured_payloads: list[dict] = []
+
+    def _thinking_transport(payload: dict) -> dict:
+        captured_payloads.append(payload)
+        if len(captured_payloads) == 1:
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "Raciocínio oculto que NÃO deve vazar.", "thought": True},
+                                {
+                                    "functionCall": {
+                                        "id": "call_g4_1",
+                                        "name": "run_query",
+                                        "args": {"sql": "SELECT 1"},
+                                    },
+                                    "thoughtSignature": "sig_opaque_gemma4_abc",
+                                },
+                            ]
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 10,
+                    "candidatesTokenCount": 8,
+                    "totalTokenCount": 18,
+                },
+            }
+        return {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "Pensamento interno 2", "thought": True},
+                            {"text": "Conclusão limpa em português."},
+                        ]
+                    },
+                    "finishReason": "STOP",
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 6,
+                "totalTokenCount": 26,
+            },
+        }
+
+    provider = GeminiProvider(
+        api_key="AQ.Ab8TEST_KEY_999999",
+        config=GeminiConfig(model="gemma-4-26b-a4b-it"),
+        transport=_thinking_transport,
+    )
+    t1 = provider.generate(
+        [Message(role="system", content="Sys"), Message(role="user", content="Pergunta")],
+        tools=[
+            ToolDefinition(
+                name="run_query",
+                description="SQL",
+                parameters_schema={"type": "object"},
+            )
+        ],
+    )
+    assert t1.text == ""
+    assert t1.tool_calls[0].call_id == "call_g4_1"
+    assert t1.tool_calls[0].thought_signature == "sig_opaque_gemma4_abc"
+
+    t2 = provider.generate(
+        [
+            Message(role="user", content="Pergunta"),
+            Message(role="assistant", content=t1.text, tool_calls=t1.tool_calls),
+            Message(
+                role="tool", name="run_query", tool_call_id="call_g4_1", content='{"ok": true}'
+            ),
+            Message(
+                role="tool", name="get_catalog", tool_call_id="call_g4_2", content='{"tables": 28}'
+            ),
+        ]
+    )
+    assert t2.text == "Conclusão limpa em português."
+    second_contents = captured_payloads[1]["contents"]
+    assert second_contents[1]["parts"][0]["thoughtSignature"] == "sig_opaque_gemma4_abc"
+    # Múltiplas tool responses consecutivas devem ser agrupadas em 1 turno 'user'
+    assert second_contents[2]["role"] == "user"
+    assert len(second_contents[2]["parts"]) == 2
+
+
+def test_extract_visible_text_strips_langchain_thinking_blocks() -> None:
+    mixed_content = [
+        {"type": "thinking", "thinking": "Internal English chain of thought"},
+        {"text": "Hidden thought", "thought": True},
+        {"type": "text", "text": "Resumo oficial em português:"},
+        {"type": "text", "text": "Comparecimento de 80,1%."},
+    ]
+    cleaned = extract_visible_text(mixed_content)
+    assert cleaned == "Resumo oficial em português:\nComparecimento de 80,1%."
+    assert "Internal English" not in cleaned
+    assert extract_visible_text("Texto direto") == "Texto direto"

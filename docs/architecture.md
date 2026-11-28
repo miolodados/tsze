@@ -11,16 +11,16 @@ Este documento explica, passo a passo e com diagramas ASCII, como cada módulo d
                |
                v
   +---------------------------+
-  |   1. TSZeAgent.ask()      |  Limites: max_iterations=6, max_tool_calls=8,
-  |      (tsze.agent.loop)    |           max_sql_repairs=2, max_duration_sec=45
-  +-------------+-------------+
+  |   1. TSZeAgent.ask()      |  Orquestração: LangGraph StateGraph + @traceable
+  |      (tsze.agent.graph)   |  Limites: max_iterations=10, max_tool_calls=14,
+  +-------------+-------------+           max_sql_repairs=3, max_duration_sec=120
                 |
-                | (monta System Prompt versionado + catálogo compacto)
+                | (monta System Prompt versionado + bind_tools LangChain)
                 v
   +---------------------------+      ToolCall("get_catalog")
-  |   2. LLMProvider.generate | ---------------------------------+
-  |      (tsze.llm.protocol)  |                                  |
-  |   [GeminiProvider | Mock] |      ToolCall("get_guidelines")  |
+  |   2. ChatGoogleGenerativeAI----------------------------------+
+  |      | ProviderAdapter    |                                  |
+  |   [Gemini Flash / Gemma 4]|      ToolCall("get_guidelines")  |
   +-------------+-------------+ ---------------------------------+
                 |                                                |
                 | ToolCall("run_query", sql="SELECT ...")         v

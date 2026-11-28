@@ -28,11 +28,27 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+agent = [
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "langgraph>=0.2.0",
+    "langsmith>=0.2.0",
+]
 gemini = [
-    "google-genai>=1.0.0",
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "langgraph>=0.2.0",
+    "langsmith>=0.2.0",
 ]
 dev = [
     "ipykernel>=6.29.0",
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "langgraph>=0.2.0",
+    "langsmith>=0.2.0",
     "mypy>=1.11.0",
     "nbclient>=0.10.0",
     "nbformat>=5.10.0",

@@ -1,0 +1,338 @@
+"""Grafo de estados do agente TS-Zé construído com LangGraph (`StateGraph`).
+
+Diagrama do grafo compilado e do fluxo interno do LangGraph:
+
+                      +-----------+
+                      |  __start__ |
+                      +-----+-----+
+                            |
+                            v
+                 +---------------------+
+                 |     agent_node      |<-------------------+
+                 |  Checa limites:     |                    |
+                 |  iter/tempo/tokens  |                    |
+                 |  + ChatModel.invoke |                    |
+                 +----------+----------+                    |
+                            |                               |
+            [tool_calls? & !stop_status]                    |
+                   /              \\                         |
+                SIM               NÃO                       |
+                 /                  \\                       |
+                v                    v                      |
+      +------------------+      +---------+                 |
+      |    tools_node    |      | __end__ |                 |
+      |  ToolRouter AST  |      +---------+                 |
+      |  + DuckDB RO     |           ^                      |
+      +--------+---------+           |                      |
+               |                     | [stop_status!=None]  |
+               +---[route_after_tools]+---------------------+
+
+O que o LangGraph gerencia automaticamente em cada ciclo ("superstep"):
+1. `TSZeGraphState`: estado tipado (`TypedDict`) compartilhado entre todos os nós.
+2. Reducer `add_messages`: anexa novas `AIMessage` e `ToolMessage` sem sobrescrever o histórico.
+3. Roteamento condicional (`add_conditional_edges`): decide ir para `tools`, voltar ao `agent`
+   ou encerrar em `END` ao atingir resposta final, abstenção ou bloqueio de segurança.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Annotated, Any, TypedDict
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+
+from tsze.agent.tools import ToolRouter, build_langchain_tools
+from tsze.llm.chat_model import extract_token_usage
+from tsze.llm.gemini_provider import redact_secrets
+from tsze.llm.protocol import LLMError
+
+_RETRY_DELAY_RE = re.compile(
+    r"retryDelay['\":\s]+(\d+(?:\.\d+)?)s|retry in (\d+(?:\.\d+)?)s",
+    re.IGNORECASE,
+)
+
+
+def _classify_llm_error(message: str) -> tuple[str, bool, float | None]:
+    """Classifica erros da API LLM em `(codigo, transitorio, retry_delay_seg)`.
+
+    Evita falsos positivos (ex.: `'403'` dentro de `'18403s'`) e diferencia
+    estouro de cota diária (`PerDay` / delay > 90s -> `QUOTA_EXHAUSTED`, não
+    retentável) de limite por minuto (`RATE_LIMIT`, retentável após espera curta).
+    """
+    upper = message.upper()
+    if any(
+        tok in upper
+        for tok in (
+            "PERMISSION_DENIED",
+            "UNAUTHENTICATED",
+            "API_KEY_INVALID",
+            "HTTP 401",
+            "HTTP 403",
+            "'CODE': 401",
+            "'CODE': 403",
+            '"CODE": 401',
+            '"CODE": 403',
+        )
+    ):
+        return ("AUTH_ERROR", False, None)
+
+    parsed_delay: float | None = None
+    match = _RETRY_DELAY_RE.search(message)
+    if match:
+        raw_s = match.group(1) or match.group(2)
+        if raw_s:
+            parsed_delay = float(raw_s)
+
+    if "429" in message or "RESOURCE_EXHAUSTED" in upper:
+        if "PERDAY" in upper or (parsed_delay is not None and parsed_delay > 90.0):
+            return ("QUOTA_EXHAUSTED", False, None)
+        wait_sec = 25.0 if parsed_delay is None else min(68.0, max(5.0, parsed_delay + 2.0))
+        return ("RATE_LIMIT", True, wait_sec)
+
+    if any(
+        tok in upper
+        for tok in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "TIMED OUT", "TIMEOUT")
+    ):
+        return ("UNAVAILABLE", True, None)
+
+    return ("LLM_ERROR", False, None)
+
+
+class TSZeGraphState(TypedDict):
+    """Estado auditável propagado entre os nós `agent` e `tools` no LangGraph."""
+
+    messages: Annotated[list[BaseMessage], add_messages]
+    iterations: int
+    tool_calls_used: int
+    sql_failures: int
+    blocked_hits: int
+    total_tokens: int
+    seen_signatures: list[str]
+    stop_status: str | None
+    stop_reason: str | None
+    trace: list[dict[str, object]]
+
+
+def build_tsze_graph(
+    chat_model: BaseChatModel,
+    router: ToolRouter,
+    *,
+    max_iterations: int,
+    max_tool_calls: int,
+    max_sql_repairs: int,
+    max_duration_seconds: float,
+    max_total_tokens: int,
+    start_time: float,
+) -> Any:
+    """Constrói e compila o `StateGraph` de raciocínio SQL auditável em DuckDB."""
+    tools: list[BaseTool] = build_langchain_tools(router)
+    tool_map: dict[str, BaseTool] = {t.name: t for t in tools}
+    bound_model = chat_model.bind_tools(tools)
+
+    def agent_node(state: TSZeGraphState) -> dict[str, Any]:
+        if state["iterations"] >= max_iterations:
+            return {
+                "stop_status": "ABSTAINED",
+                "stop_reason": "Número máximo de iterações atingido sem resposta conclusiva.",
+            }
+        if (time.monotonic() - start_time) > max_duration_seconds:
+            return {
+                "stop_status": "ABSTAINED",
+                "stop_reason": "Tempo limite de execução do agente excedido antes da conclusão.",
+            }
+        if state["total_tokens"] > max_total_tokens:
+            return {
+                "stop_status": "ABSTAINED",
+                "stop_reason": "Orçamento de tokens da sessão excedido.",
+            }
+
+        next_iter = state["iterations"] + 1
+        trace = list(state["trace"])
+        ai_msg: Any = None
+        last_code = "LLM_ERROR"
+        last_msg = ""
+
+        for retry_attempt in range(5):
+            try:
+                ai_msg = bound_model.invoke(state["messages"])
+                break
+            except LLMError as exc:
+                last_msg = redact_secrets(exc.message)
+                last_code, retryable, parsed_delay = _classify_llm_error(last_msg)
+                if exc.code in {"AUTH_ERROR", "RATE_LIMIT", "UNAVAILABLE", "TIMEOUT"}:
+                    last_code = exc.code
+                    retryable = exc.transient
+            except Exception as exc:
+                last_msg = redact_secrets(str(exc))
+                last_code, retryable, parsed_delay = _classify_llm_error(last_msg)
+
+            default_delays = (8.0, 15.0, 25.0, 35.0)
+            wait_sec = (
+                parsed_delay
+                if parsed_delay is not None
+                else default_delays[min(retry_attempt, len(default_delays) - 1)]
+            )
+            remaining = max_duration_seconds - (time.monotonic() - start_time)
+            if retryable and retry_attempt < 4 and remaining > (wait_sec + 5.0):
+                trace.append(
+                    {
+                        "iteration": next_iter,
+                        "transient_retry": retry_attempt + 1,
+                        "code": last_code,
+                        "sleep_sec": round(wait_sec, 1),
+                    }
+                )
+                time.sleep(wait_sec)
+                continue
+
+            trace.append({"iteration": next_iter, "llm_error": last_code, "message": last_msg})
+            return {
+                "iterations": next_iter,
+                "trace": trace,
+                "stop_status": "ERROR",
+                "stop_reason": f"Erro no provedor de LLM ({last_code}): {last_msg}",
+            }
+
+        if not isinstance(ai_msg, AIMessage):
+            ai_msg = AIMessage(content=str(ai_msg))
+        added_tokens = extract_token_usage(ai_msg)
+        return {
+            "messages": [ai_msg],
+            "iterations": next_iter,
+            "total_tokens": state["total_tokens"] + added_tokens,
+            "trace": trace,
+        }
+
+    def tools_node(state: TSZeGraphState) -> dict[str, Any]:
+        last_msg = state["messages"][-1]
+        tool_calls = list(getattr(last_msg, "tool_calls", None) or [])
+        tool_messages: list[ToolMessage] = []
+        trace = list(state["trace"])
+        seen = list(state["seen_signatures"])
+        calls_used = state["tool_calls_used"]
+        sql_failures = state["sql_failures"]
+        blocked_hits = state["blocked_hits"]
+
+        for idx, tc in enumerate(tool_calls):
+            name = str(tc.get("name") or "")
+            args = dict(tc.get("args") or {})
+            call_id = str(tc.get("id") or f"call_{state['iterations']}_{idx}")
+
+            if calls_used >= max_tool_calls:
+                return {
+                    "messages": tool_messages,
+                    "tool_calls_used": calls_used,
+                    "trace": trace,
+                    "stop_status": "ABSTAINED",
+                    "stop_reason": "Limite máximo de chamadas de ferramentas atingido; abstenção.",
+                }
+
+            sig = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+            if sig in seen:
+                trace.append({"iteration": state["iterations"], "repeated_tool_call": name})
+                return {
+                    "messages": tool_messages,
+                    "tool_calls_used": calls_used,
+                    "seen_signatures": seen,
+                    "trace": trace,
+                    "stop_status": "ABSTAINED",
+                    "stop_reason": (
+                        "Detecção de chamada repetida de ferramenta sem progresso; "
+                        "encerrando com abstenção segura."
+                    ),
+                }
+
+            seen.append(sig)
+            calls_used += 1
+            if name in tool_map:
+                raw_out = tool_map[name].invoke(args)
+                payload = json.loads(raw_out) if isinstance(raw_out, str) else dict(raw_out)
+            else:
+                payload = {
+                    "ok": False,
+                    "error_code": "UNKNOWN_TOOL",
+                    "error": f"Ferramenta desconhecida: '{name}'.",
+                }
+
+            trace.append(
+                {
+                    "iteration": state["iterations"],
+                    "tool": name,
+                    "ok": payload.get("ok"),
+                    "error_code": payload.get("error_code"),
+                }
+            )
+            tool_messages.append(
+                ToolMessage(
+                    content=ToolRouter.serialize_tool_result(payload),
+                    name=name,
+                    tool_call_id=call_id,
+                )
+            )
+
+            if not payload.get("ok") and name == "run_query":
+                sql_failures += 1
+                if payload.get("blocked"):
+                    blocked_hits += 1
+                if sql_failures > max_sql_repairs:
+                    return {
+                        "messages": tool_messages,
+                        "tool_calls_used": calls_used,
+                        "sql_failures": sql_failures,
+                        "blocked_hits": blocked_hits,
+                        "seen_signatures": seen,
+                        "trace": trace,
+                        "stop_status": "BLOCKED" if blocked_hits > 0 else "ABSTAINED",
+                        "stop_reason": (
+                            "A consulta SQL foi bloqueada ou excedeu o limite de "
+                            f"correções ({payload.get('error_code')}: {payload.get('error')})."
+                        ),
+                    }
+
+        return {
+            "messages": tool_messages,
+            "tool_calls_used": calls_used,
+            "sql_failures": sql_failures,
+            "blocked_hits": blocked_hits,
+            "seen_signatures": seen,
+            "trace": trace,
+        }
+
+    def route_after_agent(state: TSZeGraphState) -> str:
+        if state.get("stop_status"):
+            return END
+        last = state["messages"][-1]
+        if isinstance(last, AIMessage) and getattr(last, "tool_calls", None):
+            return "tools"
+        return END
+
+    def route_after_tools(state: TSZeGraphState) -> str:
+        if state.get("stop_status"):
+            return END
+        return "agent"
+
+    workflow = StateGraph(TSZeGraphState)
+    workflow.add_node("agent", agent_node)
+    workflow.add_node("tools", tools_node)
+    workflow.add_edge(START, "agent")
+    workflow.add_conditional_edges("agent", route_after_agent, {"tools": "tools", END: END})
+    workflow.add_conditional_edges("tools", route_after_tools, {"agent": "agent", END: END})
+    return workflow.compile()
+
+
+def describe_graph_ascii(compiled_graph: Any) -> str:
+    """Retorna representação ASCII do grafo LangGraph compilado."""
+    try:
+        return str(compiled_graph.get_graph().draw_ascii())
+    except Exception:
+        return (
+            "__start__ --> agent_node --(tool_calls?)--> tools_node --(loop)--> agent_node\n"
+            "                  |                                 |\n"
+            "                  +--(resposta final / stop)---> __end__"
+        )

@@ -28,6 +28,8 @@ Quando o **TS-Zé** é executado com o `GeminiProvider`, os seguintes conteúdos
 | Risco | Mitigação no Código |
 |---|---|
 | Vazamento de chave de API | Leitura exclusiva via `GEMINI_API_KEY` / `GOOGLE_API_KEY` ou Kaggle Secrets; redação automática em `__repr__`, logs e mensagens de erro. |
-| Rate Limit (`HTTP 429`) ou `503` | Retry exponencial limitado (`max_retries=2`) apenas para erros transitórios; erro `LLMRateLimitError` claro e amigável ao usuário. |
-| Loop infinito / estouro de tokens | Limites estritos em `AgentConfig` (`max_iterations`, `max_tool_calls`, `max_sql_repairs`, `max_duration_sec`) e teto de bytes em `ExecutionLimits`. |
-| Mudança de modelo padrão | Modelo configurável via variável de ambiente `TSZE_GEMINI_MODEL` (padrão atual: `gemini-flash-latest`). |
+| Rate Limit (`HTTP 429`) ou `503` | Retry exponencial (`max_retries=5`) no `ChatGoogleGenerativeAI` e no fallback `GeminiProvider`; suporte a blocos `thinking` / `thoughtSignature` (`gemini-flash-latest`, `gemma-4-26b-a4b-it`, `gemma-4-31b-it`). |
+| Telemetria LangSmith | Desligada por padrão (`LANGSMITH_TRACING=false`). Só envia traces (`@traceable`) se o usuário habilitar explicitamente `LANGSMITH_API_KEY`; segredos nunca são incluídos. |
+| Loop infinito / estouro de tokens | Limites estritos no grafo LangGraph (`max_iterations=10`, `max_tool_calls=14`, `max_sql_repairs=3`, `max_duration_seconds=120`) e teto de bytes em `ExecutionLimits`. |
+| Mudança de modelo padrão | Modelo configurável via variável de ambiente `TSZE_GEMINI_MODEL` (padrão atual: `gemini-flash-latest`; também compatível com `gemma-4-26b-a4b-it` e `gemma-4-31b-it`). |
+| Leitura flexível de segredos | `resolve_gemini_api_key()` aceita `GEMINI_API_KEY`, `GOOGLE_API_KEY` ou `GOOGLE_AI_STUDIO` (e Kaggle Secrets), sempre redactando chaves `AQ.` / `AIza` em logs e exceções. |

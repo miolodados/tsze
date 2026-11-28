@@ -9,6 +9,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NOTEBOOKS = [
     REPO_ROOT / "notebooks" / "01_core_walkthrough_and_benchmark.ipynb",
+    REPO_ROOT / "notebooks" / "02_live_agent_evaluation_gemini_gemma.ipynb",
     REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb",
 ]
 
@@ -24,12 +25,16 @@ def test_notebooks_valid_compile_ptbr_and_secret_free() -> None:
 
         nb = json.loads(raw)
         assert nb.get("nbformat") == 4
+        decoded = json.dumps(nb, ensure_ascii=False)
+        assert not secret_pattern.search(decoded), f"Segredo decodificado em {nb_path}"
         code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
         assert len(code_cells) >= 3
         for idx, cell in enumerate(code_cells):
             compile("".join(cell.get("source", [])), f"{nb_path.name}#cell{idx}", "exec")
 
-    mvp_raw = (REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb").read_text(encoding="utf-8")
+    mvp_path = REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb"
+    mvp_nb = json.loads(mvp_path.read_text(encoding="utf-8"))
+    mvp_raw = json.dumps(mvp_nb, ensure_ascii=False)
     assert "daniellmattos/tse-eleicoes-dados-v2" in mvp_raw
     assert "Tribunal Superior Eleitoral" in mvp_raw
     assert "não oficial" in mvp_raw.lower()

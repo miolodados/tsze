@@ -35,10 +35,10 @@ O **TS-Zé** recebe perguntas em português sobre as **Eleições Gerais Brasile
 |   +--------------------+    +--------------------+    +---------+---------+  |
 |                                                                 |            |
 |                 +-----------------------------------------------+            |
-|                 |               LLM INTERFACE (tsze.llm)                     |
-|                 |   Protocolo agnóstico (Messages, ToolCalls, TokenUsage)    |
-|                 |   ├── GeminiProvider (gemini-flash-latest, retry 429/503)   |
-|                 |   └── MockLLMProvider (testes offline determinísticos)     |
+|                 |               ORQUESTRAÇÃO LANGGRAPH / LANGCHAIN / LANGSMITH              |
+|                 |  StateGraph(agent_node <-> tools_node) + `@traceable` (opt-in)            |
+|                 |   ├── ChatGoogleGenerativeAI (`gemini-flash-latest` & `gemma-4-*-it`)    |
+|                 |   └── ProviderChatModelAdapter + MockLLMProvider (testes offline CPU)    |
 +-----------------|------------------------------------------------------------+
                   |
                   v
@@ -81,16 +81,16 @@ O **TS-Zé é exclusivamente consumidor**. Ele **não** faz ETL, **não** corrig
 pip install -e .
 ```
 
-### Com provider Gemini + ferramentas de desenvolvimento
+### Com LangGraph + LangChain + Gemini/Gemma + LangSmith
 
 ```bash
-pip install -e ".[gemini,dev]"
+pip install -e ".[agent,dev]"
 ```
 
 Ou com `uv`:
 
 ```bash
-uv sync --extra gemini --extra dev
+uv sync --extra agent --extra dev
 ```
 
 ---
@@ -156,10 +156,12 @@ with DuckDBExecutor(dataset_root=Path("/caminho/para/tse-eleicoes-dados-v2"), ca
 ## 7. Documentação Didática
 
 - [docs/architecture.md](docs/architecture.md) — Arquitetura detalhada e diagramas ASCII de cada componente.
+- [docs/langgraph_langchain_langsmith_guide.md](docs/langgraph_langchain_langsmith_guide.md) — Guia didático sobre o que acontece dentro de LangChain, LangGraph e LangSmith no `TS-Zé`.
 - [docs/data_governance.md](docs/data_governance.md) — Inventário das tabelas, chaves, atribuição TSE, `redistribution_allowed: true` e contrato de consumo.
 - [docs/llm_privacy_and_cost.md](docs/llm_privacy_and_cost.md) — Privacidade, cotas do Gemini Free Tier e minimização de dados.
 - [docs/benchmark_report.md](docs/benchmark_report.md) — Relatório reproduzível do benchmark independente sobre os dados reais de 2026.
 - [notebooks/01_core_walkthrough_and_benchmark.ipynb](notebooks/01_core_walkthrough_and_benchmark.ipynb) — Walkthrough didático do core e do benchmark em CPU.
+- [notebooks/02_live_agent_evaluation_gemini_gemma.ipynb](notebooks/02_live_agent_evaluation_gemini_gemma.ipynb) — Avaliação ao vivo de 12 perguntas (fáceis, governança e difíceis multi-loop) comparando `gemini-flash-latest` e `gemma-4-26b-a4b-it`.
 - [notebooks/tsze_mvp_kaggle.ipynb](notebooks/tsze_mvp_kaggle.ipynb) — Notebook de referência ponta a ponta para Kaggle/Colab com outputs gravados.
 
 ---

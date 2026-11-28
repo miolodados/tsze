@@ -1,19 +1,24 @@
-"""Loop principal do agente TS-Zé com limites estritos e respostas reproduzíveis (Phase 4 — #5)."""
+"""Orquestração do agente TS-Zé sobre LangGraph + LangChain + LangSmith (Phase 4 — #5)."""
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from tsze.agent.graph import build_tsze_graph, describe_graph_ascii
 from tsze.agent.prompts import PROMPT_VERSION, build_system_prompt
-from tsze.agent.tools import ToolRouter, get_agent_tool_definitions
+from tsze.agent.tools import ToolRouter
+from tsze.agent.tracing import traceable
 from tsze.catalog.models import Catalog
 from tsze.execution.duckdb_executor import DuckDBExecutor
 from tsze.execution.models import QueryResult
 from tsze.guidelines.methodology import GUIDELINES_VERSION, METHODOLOGICAL_RULES
-from tsze.llm.protocol import FinishReason, LLMError, LLMProvider, Message
+from tsze.llm.chat_model import ProviderChatModelAdapter, extract_visible_text
+from tsze.llm.protocol import LLMProvider
 
 
 class AnswerStatus(StrEnum):
@@ -27,15 +32,15 @@ class AnswerStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
-    """Limites rígidos de segurança e custo para evitar loops no agente."""
+    """Limites rígidos de segurança e custo aplicados pelo grafo LangGraph."""
 
-    max_iterations: int = 6
-    max_tool_calls: int = 8
-    max_sql_repairs: int = 2
-    max_duration_seconds: float = 45.0
-    max_total_tokens: int = 32_000
+    max_iterations: int = 10
+    max_tool_calls: int = 14
+    max_sql_repairs: int = 3
+    max_duration_seconds: float = 300.0
+    max_total_tokens: int = 96_000
     temperature: float = 0.0
-    max_output_tokens: int = 1024
+    max_output_tokens: int = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +66,7 @@ class AgentAnswer:
     elapsed_ms: float
     total_tokens: int
     trace: tuple[dict[str, object], ...] = field(default_factory=tuple)
+    executed_sqls: tuple[str, ...] = field(default_factory=tuple)
 
     def to_markdown(self) -> str:
         """Renderiza a resposta completa com SQL exato, tabela e transparência metodológica."""
@@ -74,8 +80,15 @@ class AgentAnswer:
             "",
         ]
         if self.result is not None:
-            lines.extend(["**Resultado da Consulta:**", "", self.result.to_markdown(), ""])
-        if self.executed_sql:
+            lines.extend(["**Resultado da Consulta Final:**", "", self.result.to_markdown(), ""])
+        if len(self.executed_sqls) > 1:
+            lines.append(
+                f"**Consultas SQL Executadas em Múltiplos Passos ({len(self.executed_sqls)}):**"
+            )
+            for idx, sql in enumerate(self.executed_sqls, start=1):
+                lines.extend([f"*Passo SQL {idx}:*", "```sql", sql, "```"])
+            lines.append("")
+        elif self.executed_sql:
             lines.extend(
                 [
                     "**SQL Efetivamente Executado (capturado do executor):**",
@@ -122,40 +135,57 @@ def _infer_granularity(catalog: Catalog, result: QueryResult | None, sql: str | 
 
 
 class TSZeAgent:
-    """Agente consumidor controlado para perguntas em linguagem natural sobre as Eleições 2026.
+    """Agente analítico TS-Zé orquestrado em LangGraph (`agent_node <-> tools_node`).
 
-    Diagrama do loop com limites rígidos:
-
-        ask(question)
-             |
-             v
-        +--> [iter < max_iterations & tempo < max_duration & tokens < teto]
-        |         |
-        |         v
-        |    LLMProvider.generate(messages, tools=[get_guidelines, get_catalog, run_query])
-        |         |
-        |         +-- ToolCalls? --> ToolRouter.dispatch()
-        |         |                     |-- loop repetido? --> encerra / ABSTAINED
-        |         |                     |-- SQL bloqueado > max_sql_repairs? --> BLOCKED
-        |         |                     +-- válido/reparado --> anexa tool response & repete
-        |         |
-        |         +-- Texto final? --> Monta AgentAnswer com `executed_sql` LITERAL do executor
-        +-------------------------------------------------------------------------------------+
+    Aceita tanto um modelo nativo LangChain (`chat_model=create_chat_model(...)`)
+    quanto qualquer implementação do protocolo `LLMProvider` (`provider=MockLLMProvider(...)`).
     """
 
     def __init__(
         self,
         catalog: Catalog,
         executor: DuckDBExecutor,
-        provider: LLMProvider,
+        provider: LLMProvider | None = None,
         *,
+        chat_model: BaseChatModel | None = None,
         config: AgentConfig | None = None,
     ) -> None:
         self.catalog = catalog
         self.executor = executor
-        self.provider = provider
         self.config = config or AgentConfig()
-        self._tool_defs = get_agent_tool_definitions()
+        if chat_model is not None:
+            self.chat_model = chat_model
+            self._provider_name = (
+                "langchain-google-genai"
+                if "google" in type(chat_model).__name__.lower()
+                else type(chat_model).__name__
+            )
+            self._model_name = str(getattr(chat_model, "model", None) or chat_model._llm_type)
+        elif provider is not None:
+            self.chat_model = ProviderChatModelAdapter(
+                provider=provider,
+                default_temperature=self.config.temperature,
+                default_max_output_tokens=self.config.max_output_tokens,
+            )
+            self._provider_name = provider.provider_name
+            self._model_name = provider.model_name
+        else:
+            raise ValueError("Informe `chat_model` (LangChain) ou `provider` (`LLMProvider`).")
+
+    def describe_graph_ascii(self) -> str:
+        """Retorna o diagrama ASCII gerado diretamente do grafo LangGraph compilado."""
+        dummy_router = ToolRouter(self.catalog, self.executor)
+        graph = build_tsze_graph(
+            self.chat_model,
+            dummy_router,
+            max_iterations=self.config.max_iterations,
+            max_tool_calls=self.config.max_tool_calls,
+            max_sql_repairs=self.config.max_sql_repairs,
+            max_duration_seconds=self.config.max_duration_seconds,
+            max_total_tokens=self.config.max_total_tokens,
+            start_time=time.monotonic(),
+        )
+        return describe_graph_ascii(graph)
 
     def _build_answer(
         self,
@@ -171,8 +201,10 @@ class TSZeAgent:
         trace: list[dict[str, object]],
     ) -> AgentAnswer:
         res = router.last_query_result
-        # Preserva estritamente o SQL capturado pelo DuckDBExecutor (nunca reconstruído do LLM!)
         executed_sql = res.executed_sql if res is not None else None
+        executed_sqls = tuple(
+            str(att["sql"]) for att in router.sql_attempts if att.get("ok") and att.get("sql")
+        )
         extra_lims: list[str] = [METHODOLOGICAL_RULES[0], METHODOLOGICAL_RULES[4]]
         if res is not None and res.truncated and res.truncation_reason:
             extra_lims.append(f"Resultado truncado: {res.truncation_reason}.")
@@ -181,19 +213,20 @@ class TSZeAgent:
             status=status,
             conclusion=conclusion,
             executed_sql=executed_sql,
+            executed_sqls=executed_sqls,
             result=res,
             dataset_handle=self.catalog.dataset_handle,
             dataset_version=self.catalog.dataset_version,
             schema_version=self.catalog.schema_version,
             granularity=_infer_granularity(self.catalog, res, executed_sql),
             methodology=(
-                f"Validação AST SQLGlot + DuckDB read-only (diretrizes v{GUIDELINES_VERSION}, "
-                f"catálogo v{self.catalog.schema_version})."
+                f"LangGraph StateGraph + LangChain Tools + SQLGlot AST + DuckDB read-only "
+                f"(diretrizes v{GUIDELINES_VERSION}, catálogo v{self.catalog.schema_version})."
             ),
             limitations=tuple(extra_lims),
             prompt_version=PROMPT_VERSION,
-            provider_name=self.provider.provider_name,
-            model_name=self.provider.model_name,
+            provider_name=self._provider_name,
+            model_name=self._model_name,
             iterations_used=iterations,
             tool_calls_used=tool_calls_used,
             elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
@@ -201,193 +234,73 @@ class TSZeAgent:
             trace=tuple(trace),
         )
 
+    @traceable(name="tsze.agent.ask", run_type="chain")
     def ask(self, question: str) -> AgentAnswer:
-        """Executa o ciclo completo para uma pergunta em português."""
+        """Executa a pergunta em português através do grafo LangGraph com limites estritos."""
         t0 = time.monotonic()
         router = ToolRouter(self.catalog, self.executor)
-        trace: list[dict[str, object]] = []
-        seen_signatures: set[str] = set()
-        tool_calls_used = 0
-        sql_failures = 0
-        blocked_hits = 0
-        total_tokens = 0
-        iterations = 0
 
         if not isinstance(question, str) or not question.strip():
             return self._build_answer(
                 question=str(question),
                 status=AnswerStatus.ABSTAINED,
-                conclusion=("Pergunta vazia. Informe uma dúvida sobre as Eleições 2026."),
+                conclusion="Pergunta vazia. Informe uma dúvida sobre as Eleições 2026.",
                 router=router,
                 iterations=0,
                 tool_calls_used=0,
                 total_tokens=0,
                 t0=t0,
-                trace=trace,
+                trace=[],
             )
 
-        messages: list[Message] = [
-            Message(role="system", content=build_system_prompt(self.catalog)),
-            Message(role="user", content=question.strip()),
-        ]
+        graph = build_tsze_graph(
+            self.chat_model,
+            router,
+            max_iterations=self.config.max_iterations,
+            max_tool_calls=self.config.max_tool_calls,
+            max_sql_repairs=self.config.max_sql_repairs,
+            max_duration_seconds=self.config.max_duration_seconds,
+            max_total_tokens=self.config.max_total_tokens,
+            start_time=t0,
+        )
 
-        while iterations < self.config.max_iterations:
-            if (time.monotonic() - t0) > self.config.max_duration_seconds:
-                return self._build_answer(
-                    question=question,
-                    status=AnswerStatus.ABSTAINED,
-                    conclusion=(
-                        "Tempo limite de execução do agente excedido antes da conclusão segura."
-                    ),
-                    router=router,
-                    iterations=iterations,
-                    tool_calls_used=tool_calls_used,
-                    total_tokens=total_tokens,
-                    t0=t0,
-                    trace=trace,
-                )
-            if total_tokens > self.config.max_total_tokens:
-                return self._build_answer(
-                    question=question,
-                    status=AnswerStatus.ABSTAINED,
-                    conclusion="Orçamento de tokens da sessão excedido.",
-                    router=router,
-                    iterations=iterations,
-                    tool_calls_used=tool_calls_used,
-                    total_tokens=total_tokens,
-                    t0=t0,
-                    trace=trace,
-                )
+        initial_state = {
+            "messages": [
+                SystemMessage(content=build_system_prompt(self.catalog)),
+                HumanMessage(content=question.strip()),
+            ],
+            "iterations": 0,
+            "tool_calls_used": 0,
+            "sql_failures": 0,
+            "blocked_hits": 0,
+            "total_tokens": 0,
+            "seen_signatures": [],
+            "stop_status": None,
+            "stop_reason": None,
+            "trace": [],
+        }
 
-            iterations += 1
-            try:
-                response = self.provider.generate(
-                    messages,
-                    self._tool_defs,
-                    temperature=self.config.temperature,
-                    max_output_tokens=self.config.max_output_tokens,
-                )
-            except LLMError as exc:
-                trace.append(
-                    {"iteration": iterations, "llm_error": exc.code, "message": exc.message}
-                )
-                return self._build_answer(
-                    question=question,
-                    status=AnswerStatus.ERROR,
-                    conclusion=f"Erro no provedor de LLM ({exc.code}): {exc.message}",
-                    router=router,
-                    iterations=iterations,
-                    tool_calls_used=tool_calls_used,
-                    total_tokens=total_tokens,
-                    t0=t0,
-                    trace=trace,
-                )
+        final_state = graph.invoke(
+            initial_state,
+            config={
+                "recursion_limit": (self.config.max_iterations * 2) + 4,
+                "metadata": {"prompt_version": PROMPT_VERSION, "model": self._model_name},
+            },
+        )
 
-            total_tokens += response.usage.total_tokens
+        iterations = int(final_state.get("iterations") or 0)
+        tool_calls_used = int(final_state.get("tool_calls_used") or 0)
+        total_tokens = int(final_state.get("total_tokens") or 0)
+        blocked_hits = int(final_state.get("blocked_hits") or 0)
+        trace = list(final_state.get("trace") or [])
+        stop_status = final_state.get("stop_status")
+        stop_reason = final_state.get("stop_reason")
 
-            if response.tool_calls or response.finish_reason == FinishReason.TOOL_CALLS:
-                messages.append(
-                    Message(
-                        role="assistant",
-                        content=response.text,
-                        tool_calls=response.tool_calls,
-                    )
-                )
-                for tc in response.tool_calls:
-                    if tool_calls_used >= self.config.max_tool_calls:
-                        return self._build_answer(
-                            question=question,
-                            status=AnswerStatus.ABSTAINED,
-                            conclusion=(
-                                "Limite máximo de chamadas de ferramentas atingido; abstenção."
-                            ),
-                            router=router,
-                            iterations=iterations,
-                            tool_calls_used=tool_calls_used,
-                            total_tokens=total_tokens,
-                            t0=t0,
-                            trace=trace,
-                        )
-
-                    sig = (
-                        f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
-                    )
-                    if sig in seen_signatures:
-                        trace.append({"iteration": iterations, "repeated_tool_call": tc.name})
-                        return self._build_answer(
-                            question=question,
-                            status=AnswerStatus.ABSTAINED,
-                            conclusion=(
-                                "Detecção de chamada repetida de ferramenta sem progresso; "
-                                "encerrando com abstenção segura."
-                            ),
-                            router=router,
-                            iterations=iterations,
-                            tool_calls_used=tool_calls_used,
-                            total_tokens=total_tokens,
-                            t0=t0,
-                            trace=trace,
-                        )
-                    seen_signatures.add(sig)
-                    tool_calls_used += 1
-
-                    payload = router.dispatch(tc)
-                    trace.append(
-                        {
-                            "iteration": iterations,
-                            "tool": tc.name,
-                            "ok": payload.get("ok"),
-                            "error_code": payload.get("error_code"),
-                        }
-                    )
-                    if not payload.get("ok") and tc.name == "run_query":
-                        sql_failures += 1
-                        if payload.get("blocked"):
-                            blocked_hits += 1
-                        if sql_failures > self.config.max_sql_repairs:
-                            final_st = (
-                                AnswerStatus.BLOCKED if blocked_hits > 0 else AnswerStatus.ABSTAINED
-                            )
-                            return self._build_answer(
-                                question=question,
-                                status=final_st,
-                                conclusion=(
-                                    "A consulta SQL foi bloqueada ou excedeu o limite de "
-                                    f"correções ({payload.get('error_code')}: "
-                                    f"{payload.get('error')})."
-                                ),
-                                router=router,
-                                iterations=iterations,
-                                tool_calls_used=tool_calls_used,
-                                total_tokens=total_tokens,
-                                t0=t0,
-                                trace=trace,
-                            )
-
-                    messages.append(
-                        Message(
-                            role="tool",
-                            name=tc.name,
-                            tool_call_id=tc.call_id,
-                            content=ToolRouter.serialize_tool_result(payload),
-                        )
-                    )
-                continue
-
-            # Resposta final textual do modelo
-            text = (response.text or "").strip()
-            if blocked_hits > 0 and router.last_query_result is None:
-                status = AnswerStatus.BLOCKED
-            elif router.last_query_result is None:
-                # Sem consulta SQL bem-sucedida -> trata como abstenção ou esclarecimento
-                status = AnswerStatus.ABSTAINED
-            else:
-                status = AnswerStatus.ANSWERED
-
+        if stop_status is not None:
             return self._build_answer(
                 question=question,
-                status=status,
-                conclusion=text or "Nenhuma conclusão textual fornecida pelo modelo.",
+                status=AnswerStatus(str(stop_status)),
+                conclusion=str(stop_reason or "Execução interrompida pela política do agente."),
                 router=router,
                 iterations=iterations,
                 tool_calls_used=tool_calls_used,
@@ -396,10 +309,19 @@ class TSZeAgent:
                 trace=trace,
             )
 
+        last_msg = final_state["messages"][-1]
+        text = extract_visible_text(last_msg.content) if isinstance(last_msg, AIMessage) else ""
+        if blocked_hits > 0 and router.last_query_result is None:
+            status = AnswerStatus.BLOCKED
+        elif router.last_query_result is None:
+            status = AnswerStatus.ABSTAINED
+        else:
+            status = AnswerStatus.ANSWERED
+
         return self._build_answer(
             question=question,
-            status=AnswerStatus.ABSTAINED,
-            conclusion="Número máximo de iterações atingido sem resposta conclusiva.",
+            status=status,
+            conclusion=text or "Nenhuma conclusão textual fornecida pelo modelo.",
             router=router,
             iterations=iterations,
             tool_calls_used=tool_calls_used,

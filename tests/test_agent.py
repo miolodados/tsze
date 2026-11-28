@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tsze.agent import AgentConfig, AnswerStatus, TSZeAgent
+from tsze.agent import AgentConfig, AnswerStatus, TSZeAgent, build_langchain_tools, langsmith_status
+from tsze.agent.graph import _classify_llm_error
+from tsze.agent.tools import ToolRouter
 from tsze.benchmark import BenchmarkRunner
 from tsze.catalog import load_default_catalog
 from tsze.execution import DuckDBExecutor
@@ -192,3 +194,77 @@ def test_agent_integrated_benchmark_evaluation_with_mock_provider(mini_dataset_r
         agent = TSZeAgent(catalog=catalog, executor=ex, provider=provider)
         report = BenchmarkRunner(ex).run_agent_evaluation(agent)
     assert report.pass_rate_pct == 100.0
+
+
+def test_agent_multi_sql_loop_captures_all_executed_queries(mini_dataset_root: Path) -> None:
+    catalog = load_default_catalog()
+    multi_provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "m1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "m2",
+                    "run_query",
+                    {"sql": "SELECT cd_cargo, ds_cargo FROM dim_cargo ORDER BY cd_cargo"},
+                )
+            ),
+            MockLLMProvider.text_response("Ambas as consultas foram verificadas com sucesso."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        agent = TSZeAgent(catalog=catalog, executor=ex, provider=multi_provider)
+        ans = agent.ask("Compare turnos e cargos.")
+    assert ans.status == AnswerStatus.ANSWERED
+    assert len(ans.executed_sqls) == 2
+    assert "dim_election" in ans.executed_sqls[0]
+    assert "dim_cargo" in ans.executed_sqls[1]
+    md = ans.to_markdown()
+    assert "Consultas SQL Executadas em Múltiplos Passos (2)" in md
+    assert "LangGraph StateGraph" in md
+    assert "agent" in agent.describe_graph_ascii().lower()
+
+
+def test_langchain_tools_and_langsmith_status_defaults(
+    mini_dataset_root: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    st = langsmith_status()
+    assert st["tracing_enabled"] is False
+    assert st["project"] == "tsze-eleicoes-2026"
+
+    catalog = load_default_catalog()
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        router = ToolRouter(catalog, ex)
+        lc_tools = {t.name: t for t in build_langchain_tools(router)}
+        assert set(lc_tools) == {"get_guidelines", "get_catalog", "run_query"}
+        cat_out = lc_tools["get_catalog"].invoke({})
+        assert "gold_section_turn_summary" in cat_out
+        blocked_out = lc_tools["run_query"].invoke({"sql": "DROP TABLE dim_election"})
+        assert '"blocked": true' in blocked_out
+
+
+def test_classify_llm_error_handles_quotas_and_auth_precisely() -> None:
+    # Nunca confundir '403' dentro de '18403s' com AUTH_ERROR
+    code, retryable, delay = _classify_llm_error(
+        "429 RESOURCE_EXHAUSTED PerDay quota exceeded. Please retry in 18403s"
+    )
+    assert code == "QUOTA_EXHAUSTED"
+    assert retryable is False
+    assert delay is None
+
+    code_pm, retryable_pm, delay_pm = _classify_llm_error(
+        "429 RESOURCE_EXHAUSTED retryDelay: '56s'"
+    )
+    assert code_pm == "RATE_LIMIT"
+    assert retryable_pm is True
+    assert delay_pm == 58.0
+
+    assert _classify_llm_error("503 UNAVAILABLE high demand") == ("UNAVAILABLE", True, None)
+    assert _classify_llm_error("HTTP 403 PERMISSION_DENIED") == ("AUTH_ERROR", False, None)

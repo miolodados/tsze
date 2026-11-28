@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from langchain_core.tools import BaseTool, tool
+
+from tsze.agent.tracing import traceable
 from tsze.catalog.models import Catalog
 from tsze.execution.duckdb_executor import DuckDBExecutor
 from tsze.execution.models import ExecutionError, QueryResult
@@ -120,15 +123,7 @@ class ToolRouter:
                     "primary_key": list(spec.primary_key),
                     "description": spec.description,
                     "limitations": list(spec.limitations),
-                    "columns": [
-                        {
-                            "name": c.name,
-                            "dtype": c.dtype,
-                            "nullable": c.nullable,
-                            "description": c.description,
-                        }
-                        for c in spec.columns
-                    ],
+                    "columns": [f"{c.name} ({c.dtype}): {c.description}" for c in spec.columns],
                 },
             }
 
@@ -210,3 +205,38 @@ class ToolRouter:
     def serialize_tool_result(payload: dict[str, Any]) -> str:
         """Serializa o retorno da ferramenta em JSON compacto."""
         return json.dumps(payload, default=str, ensure_ascii=False)
+
+
+def build_langchain_tools(router: ToolRouter) -> list[BaseTool]:
+    """Cria as 3 ferramentas LangChain (`@tool`) ligadas com segurança ao `ToolRouter`.
+
+    O que acontece internamente no LangChain:
+    - O decorador `@tool` lê a assinatura tipada e a docstring de cada função para
+      gerar o esquema JSON entregue em `chat_model.bind_tools(...)`.
+    - O decorador `@traceable` registra latência, SQL e erros no LangSmith quando ativo.
+    """
+
+    @tool
+    @traceable(name="tsze.tool.get_guidelines", run_type="tool")
+    def get_guidelines() -> str:
+        """Retorna diretrizes metodológicas, limites de uso e política Zero PII do TSE 2026."""
+        return ToolRouter.serialize_tool_result(router.dispatch(ToolCall("lc_g", "get_guidelines")))
+
+    @tool
+    @traceable(name="tsze.tool.get_catalog", run_type="tool")
+    def get_catalog(table_name: str | None = None) -> str:
+        """Consulta o catálogo autorizado; passe `table_name` para detalhes ou omita para resumo."""
+        args = {"table_name": table_name} if table_name is not None else {}
+        return ToolRouter.serialize_tool_result(
+            router.dispatch(ToolCall("lc_c", "get_catalog", args))
+        )
+
+    @tool
+    @traceable(name="tsze.duckdb.run_query", run_type="tool")
+    def run_query(sql: str) -> str:
+        """Valida via AST SQLGlot e executa uma única consulta SELECT/WITH read-only no DuckDB."""
+        return ToolRouter.serialize_tool_result(
+            router.dispatch(ToolCall("lc_q", "run_query", {"sql": sql}))
+        )
+
+    return [get_guidelines, get_catalog, run_query]

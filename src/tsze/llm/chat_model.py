@@ -1,0 +1,231 @@
+"""Camada LangChain de modelos de chat para o TS-Zé (Gemini Flash & Gemma 4).
+
+Diagrama didático do que acontece dentro de uma chamada `ChatGoogleGenerativeAI`:
+
+    TSZeAgent (LangGraph)
+           |
+           |  [SystemMessage, HumanMessage, AIMessage, ToolMessage]
+           v
+    +---------------------------------------------------------------+
+    |  ChatGoogleGenerativeAI  (langchain-google-genai)             |
+    |   1. Converte mensagens LangChain -> JSON `contents` v1beta   |
+    |   2. Serializa ferramentas `@tool` -> `functionDeclarations`  |
+    |   3. Gerencia `thoughtSignature` e blocos `thinking`         |
+    |   4. Extrai `tool_calls` estruturados e `usage_metadata`      |
+    +---------------------------------------------------------------+
+           |
+           v  HTTPS + X-goog-api-key (nunca impressa em logs)
+    Google AI Studio API (gemini-flash-latest | gemma-4-26b-a4b-it)
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+from tsze.llm.gemini_provider import DEFAULT_GEMINI_MODEL, redact_secrets, resolve_gemini_api_key
+from tsze.llm.protocol import (
+    LLMAuthError,
+    LLMProvider,
+    Message,
+    ToolCall,
+    ToolDefinition,
+)
+
+
+def extract_visible_text(content: Any) -> str:
+    """Extrai apenas texto visível de `AIMessage.content`, descartando raciocínio interno."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                if item.strip():
+                    chunks.append(item)
+            elif isinstance(item, dict):
+                if item.get("thought") is True or item.get("type") == "thinking":
+                    continue
+                text_val = item.get("text")
+                if isinstance(text_val, str) and text_val.strip():
+                    chunks.append(text_val)
+        return "\n".join(chunks).strip()
+    return str(content).strip() if content is not None else ""
+
+
+def extract_token_usage(ai_message: AIMessage) -> int:
+    """Lê de forma segura o total de tokens em `AIMessage.usage_metadata`."""
+    meta = getattr(ai_message, "usage_metadata", None)
+    if isinstance(meta, dict):
+        total = meta.get("total_tokens")
+        if isinstance(total, int) and total >= 0:
+            return total
+        inp = int(meta.get("input_tokens") or 0)
+        out = int(meta.get("output_tokens") or 0)
+        return max(0, inp + out)
+    return 0
+
+
+def create_chat_model(
+    model: str = DEFAULT_GEMINI_MODEL,
+    *,
+    api_key: str | None = None,
+    temperature: float = 0.0,
+    max_output_tokens: int = 4096,
+    timeout: float = 60.0,
+    max_retries: int = 5,
+    allow_kaggle_secrets: bool = True,
+) -> BaseChatModel:
+    """Instancia `ChatGoogleGenerativeAI` com leitura segura da chave de API.
+
+    Compatível com modelos Gemini (`gemini-flash-latest`, `gemini-3-flash-preview`)
+    e Gemma 4 (`gemma-4-26b-a4b-it`, `gemma-4-31b-it`).
+    """
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    resolved_key = (api_key or "").strip() or resolve_gemini_api_key(
+        allow_kaggle_secrets=allow_kaggle_secrets
+    )
+    if not resolved_key:
+        raise LLMAuthError(
+            "Chave de API ausente. Defina GEMINI_API_KEY, GOOGLE_API_KEY ou GOOGLE_AI_STUDIO."
+        )
+    return ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=resolved_key,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+        timeout=timeout,
+        max_retries=max_retries,
+    )
+
+
+def _lc_to_tsze_messages(messages: list[BaseMessage]) -> list[Message]:
+    converted: list[Message] = []
+    for msg in messages:
+        if isinstance(msg, SystemMessage):
+            converted.append(Message(role="system", content=extract_visible_text(msg.content)))
+        elif isinstance(msg, HumanMessage):
+            converted.append(Message(role="user", content=extract_visible_text(msg.content)))
+        elif isinstance(msg, AIMessage):
+            tcs = tuple(
+                ToolCall(
+                    call_id=str(tc.get("id") or f"call_{idx}"),
+                    name=str(tc.get("name") or ""),
+                    arguments=dict(tc.get("args") or {}),
+                    thought_signature=(
+                        msg.additional_kwargs.get("thought_signatures", {}).get(
+                            str(tc.get("id") or f"call_{idx}")
+                        )
+                        if isinstance(msg.additional_kwargs.get("thought_signatures"), dict)
+                        else None
+                    ),
+                )
+                for idx, tc in enumerate(msg.tool_calls or [])
+            )
+            converted.append(
+                Message(
+                    role="assistant",
+                    content=extract_visible_text(msg.content),
+                    tool_calls=tcs,
+                )
+            )
+        elif isinstance(msg, ToolMessage):
+            converted.append(
+                Message(
+                    role="tool",
+                    content=extract_visible_text(msg.content),
+                    tool_call_id=msg.tool_call_id,
+                    name=msg.name,
+                )
+            )
+    return converted
+
+
+class ProviderChatModelAdapter(BaseChatModel):
+    """Adaptador fino LangChain `BaseChatModel` para qualquer `tsze.llm.LLMProvider`.
+
+    Permite rodar exatamente o mesmo grafo LangGraph com `MockLLMProvider` em CI
+    ou com `GeminiProvider` via REST sem depender de SDKs proprietários extras.
+    """
+
+    provider: Any
+    bound_tools: list[ToolDefinition] = []
+    default_temperature: float = 0.0
+    default_max_output_tokens: int = 4096
+
+    @property
+    def _llm_type(self) -> str:
+        name = getattr(self.provider, "provider_name", "custom")
+        return f"tsze-{name}"
+
+    def bind_tools(  # type: ignore[override]
+        self,
+        tools: list[BaseTool | dict[str, Any]],
+        **kwargs: Any,  # noqa: ARG002
+    ) -> ProviderChatModelAdapter:
+        """Converte ferramentas LangChain `@tool` em `ToolDefinition` do TS-Zé."""
+        defs: list[ToolDefinition] = []
+        for tool_obj in tools:
+            schema = convert_to_openai_tool(tool_obj).get("function", {})
+            defs.append(
+                ToolDefinition(
+                    name=str(schema.get("name") or getattr(tool_obj, "name", "tool")),
+                    description=str(schema.get("description") or ""),
+                    parameters_schema=dict(schema.get("parameters") or {"type": "object"}),
+                )
+            )
+        return ProviderChatModelAdapter(
+            provider=self.provider,
+            bound_tools=defs,
+            default_temperature=self.default_temperature,
+            default_max_output_tokens=self.default_max_output_tokens,
+        )
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,  # noqa: ARG002
+        run_manager: CallbackManagerForLLMRun | None = None,  # noqa: ARG002
+        **kwargs: Any,
+    ) -> ChatResult:
+        tsze_msgs = _lc_to_tsze_messages(messages)
+        temperature = float(kwargs.get("temperature", self.default_temperature))
+        max_tokens = int(kwargs.get("max_output_tokens", self.default_max_output_tokens))
+
+        prov: LLMProvider = self.provider
+        resp = prov.generate(
+            tsze_msgs,
+            tools=self.bound_tools or None,
+            temperature=temperature,
+            max_output_tokens=max_tokens,
+        )
+
+        lc_tool_calls = [
+            {"id": tc.call_id, "name": tc.name, "args": dict(tc.arguments)}
+            for tc in resp.tool_calls
+        ]
+        sigs = {tc.call_id: tc.thought_signature for tc in resp.tool_calls if tc.thought_signature}
+        ai_msg = AIMessage(
+            content=redact_secrets(resp.text),
+            tool_calls=lc_tool_calls,
+            additional_kwargs={"thought_signatures": sigs} if sigs else {},
+            usage_metadata={
+                "input_tokens": resp.usage.input_tokens,
+                "output_tokens": resp.usage.output_tokens,
+                "total_tokens": resp.usage.total_tokens,
+            },
+        )
+        return ChatResult(generations=[ChatGeneration(message=ai_msg)])

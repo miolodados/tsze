@@ -33,6 +33,11 @@ from tsze.llm.protocol import (
     ToolDefinition,
 )
 
+RECOMMENDED_MODELS: tuple[str, ...] = (
+    "gemini-flash-latest",
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
+)
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 GEMINI_REST_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
@@ -48,8 +53,8 @@ def redact_secrets(text: str, known_secret: str | None = None) -> str:
 
 
 def resolve_gemini_api_key(*, allow_kaggle_secrets: bool = True) -> str | None:
-    """Resolve a chave da Gemini API via env vars ou Kaggle Secrets sem expô-la."""
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    """Resolve a chave da Gemini/AI Studio API via env vars ou Kaggle Secrets sem expô-la."""
+    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_AI_STUDIO"):
         val = os.getenv(env_name, "").strip()
         if val:
             return val
@@ -58,7 +63,7 @@ def resolve_gemini_api_key(*, allow_kaggle_secrets: bool = True) -> str | None:
             from kaggle_secrets import UserSecretsClient
 
             client = UserSecretsClient()
-            for secret_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+            for secret_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_AI_STUDIO"):
                 try:
                     secret_val = (client.get_secret(secret_name) or "").strip()
                     if secret_val:
@@ -72,19 +77,19 @@ def resolve_gemini_api_key(*, allow_kaggle_secrets: bool = True) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class GeminiConfig:
-    """Configuração declarativa do adaptador Gemini Flash."""
+    """Configuração declarativa do adaptador Gemini Flash / Gemma 4 (REST v1beta)."""
 
     model: str = DEFAULT_GEMINI_MODEL
-    timeout_seconds: float = 30.0
-    max_retries: int = 2
-    initial_backoff_seconds: float = 1.0
+    timeout_seconds: float = 60.0
+    max_retries: int = 5
+    initial_backoff_seconds: float = 2.0
 
     @classmethod
     def from_env(cls) -> GeminiConfig:
         """Lê `TSZE_GEMINI_MODEL` e limites opcionais do ambiente."""
         model = os.getenv("TSZE_GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-        timeout = float(os.getenv("TSZE_GEMINI_TIMEOUT", "30.0"))
-        max_retries = int(os.getenv("TSZE_GEMINI_MAX_RETRIES", "2"))
+        timeout = float(os.getenv("TSZE_GEMINI_TIMEOUT", "60.0"))
+        max_retries = int(os.getenv("TSZE_GEMINI_MAX_RETRIES", "5"))
         return cls(model=model, timeout_seconds=timeout, max_retries=max_retries)
 
 
@@ -95,44 +100,57 @@ def _convert_messages_to_gemini_payload(
     temperature: float,
     max_output_tokens: int,
 ) -> dict[str, Any]:
-    """Converte mensagens e definições de ferramentas para o payload JSON v1beta do Gemini."""
+    """Converte mensagens e ferramentas para o payload JSON v1beta (Gemini & Gemma 4)."""
     system_parts: list[dict[str, str]] = []
     contents: list[dict[str, Any]] = []
 
-    for msg in messages:
+    idx = 0
+    while idx < len(messages):
+        msg = messages[idx]
         if msg.role == "system":
             if msg.content:
                 system_parts.append({"text": msg.content})
+            idx += 1
         elif msg.role == "user":
             contents.append({"role": "user", "parts": [{"text": msg.content}]})
+            idx += 1
         elif msg.role == "assistant":
             parts: list[dict[str, Any]] = []
             if msg.content:
                 parts.append({"text": msg.content})
             for tc in msg.tool_calls:
-                parts.append({"functionCall": {"name": tc.name, "args": dict(tc.arguments)}})
+                fc_part: dict[str, Any] = {
+                    "functionCall": {"name": tc.name, "args": dict(tc.arguments)}
+                }
+                if tc.thought_signature:
+                    fc_part["thoughtSignature"] = tc.thought_signature
+                parts.append(fc_part)
             if parts:
                 contents.append({"role": "model", "parts": parts})
+            idx += 1
         elif msg.role == "tool":
-            try:
-                parsed_resp = json.loads(msg.content) if msg.content else {}
-                if not isinstance(parsed_resp, dict):
-                    parsed_resp = {"result": parsed_resp}
-            except Exception:
-                parsed_resp = {"result": msg.content}
-            contents.append(
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "functionResponse": {
-                                "name": msg.name or "tool",
-                                "response": parsed_resp,
-                            }
+            # Agrupa múltiplas respostas de ferramenta consecutivas no mesmo turno 'user'
+            tool_parts: list[dict[str, Any]] = []
+            while idx < len(messages) and messages[idx].role == "tool":
+                tmsg = messages[idx]
+                try:
+                    parsed_resp = json.loads(tmsg.content) if tmsg.content else {}
+                    if not isinstance(parsed_resp, dict):
+                        parsed_resp = {"result": parsed_resp}
+                except Exception:
+                    parsed_resp = {"result": tmsg.content}
+                tool_parts.append(
+                    {
+                        "functionResponse": {
+                            "name": tmsg.name or "tool",
+                            "response": parsed_resp,
                         }
-                    ],
-                }
-            )
+                    }
+                )
+                idx += 1
+            contents.append({"role": "user", "parts": tool_parts})
+        else:
+            idx += 1
 
     payload: dict[str, Any] = {
         "contents": contents,
@@ -178,6 +196,9 @@ def _parse_gemini_json_response(
     for idx, part in enumerate(parts):
         if not isinstance(part, dict):
             continue
+        if part.get("thought") is True:
+            # Modelos com raciocínio interno (Gemma 4 / Gemini Thinking) emitem partes thought=True
+            continue
         if isinstance(part.get("text"), str):
             text_chunks.append(part["text"])
         if isinstance(part.get("functionCall"), dict):
@@ -188,7 +209,17 @@ def _parse_gemini_json_response(
             args = fc.get("args") or {}
             if not isinstance(args, dict):
                 raise LLMMalformedResponseError(f"Argumentos inválidos para ferramenta '{name}'.")
-            tool_calls.append(ToolCall(call_id=f"gemini_call_{idx}", name=name, arguments=args))
+            call_id = str(fc.get("id") or f"gemini_call_{idx}")
+            raw_sig = part.get("thoughtSignature")
+            sig = raw_sig if isinstance(raw_sig, str) and raw_sig else None
+            tool_calls.append(
+                ToolCall(
+                    call_id=call_id,
+                    name=name,
+                    arguments=args,
+                    thought_signature=sig,
+                )
+            )
 
     raw_reason = str(cand.get("finishReason") or "STOP").upper()
     if tool_calls:
@@ -360,7 +391,7 @@ class GeminiProvider:
                     }
                 )
                 if exc.transient and attempt < self.config.max_retries:
-                    backoff = self.config.initial_backoff_seconds * (2**attempt)
+                    backoff = min(20.0, self.config.initial_backoff_seconds * (2**attempt))
                     attempt += 1
                     time.sleep(backoff)
                     continue

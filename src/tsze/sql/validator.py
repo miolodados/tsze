@@ -68,6 +68,11 @@ def _is_root_select_only(node: exp.Expr) -> bool:
 
 # Nós estruturais AST que herdam de exp.Func em SQLGlot ou representam expressões nativas seguras
 _NON_FUNCTION_FUNC_TYPES: tuple[type[exp.Expr], ...] = (
+    exp.And,
+    exp.Or,
+    exp.Xor,
+    exp.Exists,
+    exp.Negative,
     exp.Cast,
     exp.TryCast,
     exp.Extract,

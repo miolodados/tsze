@@ -71,3 +71,19 @@ def test_negative_and_adversarial_sql_blocked(
     with pytest.raises(SQLValidationError) as exc_info:
         validator.validate(bad_sql)
     assert exc_info.value.code == expected_code
+
+
+def test_validator_allows_logical_connectors_and_analytical_aggregates(
+    validator: SQLValidator,
+) -> None:
+    sql = (
+        "SELECT uf, COUNT(*) FILTER (WHERE turn = 1 AND has_clock_drift = FALSE) AS ok_cnt, "
+        "MEDIAN(observed_duration_sec) AS med_sec, "
+        "ROUND(AVG(CASE WHEN turn = 1 AND qt_aptos >= 100 THEN turnout_rate_pct END), 2) AS avg_t "
+        "FROM gold_section_turn_summary "
+        "WHERE (turn = 1 OR turn = 2) AND election_year = 2026 "
+        "GROUP BY uf"
+    )
+    q = validator.validate(sql)
+    assert "gold_section_turn_summary" in q.tables_used
+    assert q.applied_limit == 50
