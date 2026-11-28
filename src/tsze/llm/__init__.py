@@ -1,0 +1,47 @@
+"""Subpacote de abstração de LLM e adaptadores."""
+
+from tsze.llm.gemini_provider import (
+    DEFAULT_GEMINI_MODEL,
+    GeminiConfig,
+    GeminiProvider,
+    redact_secrets,
+    resolve_gemini_api_key,
+)
+from tsze.llm.mock_provider import MockLLMProvider
+from tsze.llm.protocol import (
+    FinishReason,
+    LLMAuthError,
+    LLMError,
+    LLMMalformedResponseError,
+    LLMProvider,
+    LLMRateLimitError,
+    LLMResponse,
+    LLMTimeoutError,
+    LLMUnavailableError,
+    Message,
+    TokenUsage,
+    ToolCall,
+    ToolDefinition,
+)
+
+__all__ = [
+    "DEFAULT_GEMINI_MODEL",
+    "FinishReason",
+    "GeminiConfig",
+    "GeminiProvider",
+    "LLMAuthError",
+    "LLMError",
+    "LLMMalformedResponseError",
+    "LLMProvider",
+    "LLMRateLimitError",
+    "LLMResponse",
+    "LLMTimeoutError",
+    "LLMUnavailableError",
+    "Message",
+    "MockLLMProvider",
+    "TokenUsage",
+    "ToolCall",
+    "ToolDefinition",
+    "redact_secrets",
+    "resolve_gemini_api_key",
+]
