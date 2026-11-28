@@ -163,6 +163,7 @@ with DuckDBExecutor(dataset_root=Path("/caminho/para/tse-eleicoes-dados-v2"), ca
 - [notebooks/01_core_walkthrough_and_benchmark.ipynb](notebooks/01_core_walkthrough_and_benchmark.ipynb) — Walkthrough didático do core e do benchmark em CPU.
 - [notebooks/02_live_agent_evaluation_gemini_gemma.ipynb](notebooks/02_live_agent_evaluation_gemini_gemma.ipynb) — Avaliação ao vivo de 12 perguntas (fáceis, governança e difíceis multi-loop) comparando `gemini-flash-latest` e `gemma-4-26b-a4b-it`.
 - [notebooks/03_tsze_quick_demo_display.ipynb](notebooks/03_tsze_quick_demo_display.ipynb) — Demonstração rápida (3 perguntas) usando `display(agent.ask(...))` com renderização HTML e blocos retráteis de pensamento e ferramentas.
+- [notebooks/04_tsze_local_llm_tpu.ipynb](notebooks/04_tsze_local_llm_tpu.ipynb) — Alternativa 100% local (`provider="local"`, vLLM / llama.cpp) com Gemma 4 / `gpt-oss-20b` / Qwen3, gráficos declarativos (`make_chart`) e cabeçalho configurável.
 - [notebooks/tsze_mvp_kaggle.ipynb](notebooks/tsze_mvp_kaggle.ipynb) — Notebook de referência ponta a ponta para Kaggle/Colab com outputs gravados.
 
 ---

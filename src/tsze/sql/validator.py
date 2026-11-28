@@ -67,18 +67,22 @@ def _is_root_select_only(node: exp.Expr) -> bool:
 
 
 # Nós estruturais AST que herdam de exp.Func em SQLGlot ou representam expressões nativas seguras
-_NON_FUNCTION_FUNC_TYPES: tuple[type[exp.Expr], ...] = (
-    exp.And,
-    exp.Or,
-    exp.Xor,
-    exp.Exists,
-    exp.Negative,
-    exp.Cast,
-    exp.TryCast,
-    exp.Extract,
-    exp.Case,
-    exp.If,
-    exp.Anonymous,
+_NON_FUNCTION_FUNC_TYPES: tuple[type[exp.Expr], ...] = tuple(
+    t
+    for t in (
+        exp.And,
+        exp.Or,
+        exp.Xor,
+        exp.Exists,
+        getattr(exp, "Negative", None) or getattr(exp, "Neg", None),
+        exp.Cast,
+        exp.TryCast,
+        exp.Extract,
+        exp.Case,
+        exp.If,
+        exp.Anonymous,
+    )
+    if t is not None
 )
 
 
@@ -129,18 +133,26 @@ class SQLValidator:
             )
 
         # Garante também ausência de nós de escrita ou comandos administrativos em subárvores
-        forbidden_nodes = (
-            exp.Insert,
-            exp.Update,
-            exp.Delete,
-            exp.Drop,
-            exp.Create,
-            exp.Alter,
-            exp.Command,
-            exp.Pragma,
-            exp.Set,
-            exp.Copy,
-            exp.Attach,
+        forbidden_nodes = tuple(
+            cls
+            for cls in (
+                getattr(exp, name, None)
+                for name in (
+                    "Insert",
+                    "Update",
+                    "Delete",
+                    "Drop",
+                    "Create",
+                    "Alter",
+                    "Command",
+                    "Pragma",
+                    "Set",
+                    "Copy",
+                    "Attach",
+                    "Detach",
+                )
+            )
+            if cls is not None
         )
         for node in tree.walk():
             if isinstance(node, forbidden_nodes):
@@ -155,11 +167,13 @@ class SQLValidator:
             )
 
         # Bloqueia ReadCSV / funções de tabela ANTES de validar nomes simples de tabela
-        for tf in tree.find_all(exp.ReadCSV):
-            raise SQLValidationError(
-                "FORBIDDEN_FUNCTION",
-                f"Leitura externa bloqueada: {tf.sql(dialect='duckdb')}",
-            )
+        read_csv_cls = getattr(exp, "ReadCSV", None)
+        if read_csv_cls is not None:
+            for tf in tree.find_all(read_csv_cls):
+                raise SQLValidationError(
+                    "FORBIDDEN_FUNCTION",
+                    f"Leitura externa bloqueada: {tf.sql(dialect='duckdb')}",
+                )
 
         # Barreira 2: allowlist estrita de tabelas fora de CTEs
         cte_names = _collect_cte_names(tree)
