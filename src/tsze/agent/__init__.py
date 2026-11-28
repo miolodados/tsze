@@ -1,5 +1,6 @@
 """Subpacote do agente consumidor TS-Zé (LangGraph + LangChain + LangSmith)."""
 
+from tsze.agent.charts import ChartError, ChartImage, ChartSpec
 from tsze.agent.graph import TSZeGraphState, build_tsze_graph, describe_graph_ascii
 from tsze.agent.loop import AgentAnswer, AgentConfig, AnswerStatus, TSZeAgent
 from tsze.agent.prompts import PROMPT_VERSION, build_system_prompt
@@ -11,6 +12,9 @@ __all__ = [
     "AgentAnswer",
     "AgentConfig",
     "AnswerStatus",
+    "ChartError",
+    "ChartImage",
+    "ChartSpec",
     "PROMPT_VERSION",
     "TSZeAgent",
     "TSZeGraphState",

@@ -7,6 +7,13 @@ from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
+from tsze.agent.charts import (
+    CHART_KINDS,
+    ChartError,
+    ChartImage,
+    parse_chart_spec,
+    render_chart_png,
+)
 from tsze.agent.tracing import traceable
 from tsze.catalog.models import Catalog
 from tsze.execution.duckdb_executor import DuckDBExecutor
@@ -58,6 +65,31 @@ def get_agent_tool_definitions() -> list[ToolDefinition]:
                 "required": ["sql"],
             },
         ),
+        ToolDefinition(
+            name="make_chart",
+            description=(
+                "Gera um gráfico PNG a partir do ÚLTIMO resultado de `run_query`. "
+                "Informe apenas nomes de colunas desse resultado; nenhum código é executado."
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": list(CHART_KINDS)},
+                    "x": {"type": "string", "description": "Coluna do eixo X (categorias)."},
+                    "y": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Uma ou mais colunas numéricas do eixo Y.",
+                    },
+                    "title": {"type": "string"},
+                    "series": {
+                        "type": "string",
+                        "description": "Coluna opcional que separa séries (exige 1 coluna em y).",
+                    },
+                },
+                "required": ["kind", "x", "y"],
+            },
+        ),
     ]
 
 
@@ -69,6 +101,7 @@ class ToolRouter:
         self.executor = executor
         self.last_query_result: QueryResult | None = None
         self.sql_attempts: list[dict[str, Any]] = []
+        self.charts: list[ChartImage] = []
 
     def dispatch(self, call: ToolCall) -> dict[str, Any]:
         """Valida nome e argumentos da ferramenta e retorna um payload JSON estruturado."""
@@ -77,6 +110,22 @@ class ToolRouter:
                 "ok": False,
                 "error_code": "INVALID_ARGUMENTS",
                 "error": "Argumentos devem ser JSON objeto.",
+            }
+
+        if call.name == "make_chart":
+            try:
+                chart_spec = parse_chart_spec(call.arguments)
+                png = render_chart_png(self.last_query_result, chart_spec)
+            except ChartError as exc:
+                return {"ok": False, "error_code": "CHART_ERROR", "error": str(exc)}
+            self.charts.append(ChartImage(png, chart_spec))
+            return {
+                "ok": True,
+                "chart_id": len(self.charts),
+                "kind": chart_spec.kind,
+                "x": chart_spec.x,
+                "y": list(chart_spec.y),
+                "note": "Gráfico gerado e anexado à resposta; descreva-o na conclusão.",
             }
 
         if call.name == "get_guidelines":
@@ -239,4 +288,20 @@ def build_langchain_tools(router: ToolRouter) -> list[BaseTool]:
             router.dispatch(ToolCall("lc_q", "run_query", {"sql": sql}))
         )
 
-    return [get_guidelines, get_catalog, run_query]
+    @tool
+    @traceable(name="tsze.chart.make_chart", run_type="tool")
+    def make_chart(
+        kind: str,
+        x: str,
+        y: list[str],
+        title: str = "",
+        series: str | None = None,
+    ) -> str:
+        """Gera gráfico (bar|barh|line|hist|scatter) do último run_query; só nomes de colunas."""
+        args: dict[str, Any] = {"kind": kind, "x": x, "y": y, "title": title}
+        if series:
+            args["series"] = series
+        payload = router.dispatch(ToolCall("lc_m", "make_chart", args))
+        return ToolRouter.serialize_tool_result(payload)
+
+    return [get_guidelines, get_catalog, run_query, make_chart]

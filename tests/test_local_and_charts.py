@@ -1,0 +1,135 @@
+"""Testes de gráficos declarativos, provider local e registro de modelos (notebook 04)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tsze.agent import AgentAnswer, AnswerStatus, ChartError, ChartSpec, TSZeAgent
+from tsze.agent.charts import (
+    auto_chart_spec,
+    parse_chart_spec,
+    render_chart_png,
+    validate_chart_spec,
+)
+from tsze.catalog import load_default_catalog
+from tsze.execution import DuckDBExecutor
+from tsze.execution.models import QueryResult
+from tsze.llm import MockLLMProvider, ToolCall, extract_thoughts, extract_visible_text
+from tsze.llm.chat_model import create_chat_model
+from tsze.llm.local_models import (
+    LOCAL_MODELS,
+    build_llamacpp_command,
+    build_vllm_command,
+    get_local_model,
+)
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _result(columns: tuple[str, ...], rows: tuple[tuple, ...]) -> QueryResult:
+    return QueryResult(
+        columns=columns,
+        rows=rows,
+        row_count=len(rows),
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1 LIMIT 200",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2",
+        schema_version="1",
+    )
+
+
+def test_chart_png_for_bar_line_hist_scatter_and_series() -> None:
+    res = _result(
+        ("uf", "turn", "pct"),
+        (("SP", 1, 20.5), ("SP", 2, 22.1), ("RJ", 1, 25.0), ("RJ", 2, 27.3)),
+    )
+    for kind in ("bar", "barh", "line"):
+        png = render_chart_png(res, ChartSpec(kind, "uf", ("pct",), "t", series="turn"))
+        assert png.startswith(PNG_MAGIC)
+    assert render_chart_png(res, ChartSpec("hist", "uf", ("pct",))).startswith(PNG_MAGIC)
+    assert render_chart_png(res, ChartSpec("scatter", "turn", ("pct",))).startswith(PNG_MAGIC)
+    auto = auto_chart_spec(res)
+    assert auto.x == "uf" and "pct" in auto.y
+
+
+def test_chart_spec_validation_rejects_bad_input() -> None:
+    res = _result(("uf", "pct"), (("SP", 1.0),))
+    with pytest.raises(ChartError):
+        parse_chart_spec({"kind": "pie", "x": "uf", "y": ["pct"]})
+    with pytest.raises(ChartError):
+        parse_chart_spec({"kind": "bar", "x": "uf", "y": ["pct"], "code": "import os"})
+    with pytest.raises(ChartError):
+        validate_chart_spec(res, ChartSpec("bar", "uf", ("coluna_inexistente",)))
+    with pytest.raises(ChartError):
+        validate_chart_spec(None, ChartSpec("bar", "uf", ("pct",)))
+    many = _result(("c", "v"), tuple((f"c{i}", float(i)) for i in range(70)))
+    with pytest.raises(ChartError):
+        render_chart_png(many, ChartSpec("bar", "c", ("v",)))
+    assert parse_chart_spec({"kind": "bar", "x": "uf", "y": "a, b"}).y == ("a", "b")
+
+
+def test_agent_make_chart_embeds_png_in_html_and_requires_prior_query(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall("m0", "make_chart", {"kind": "bar", "x": "turn", "y": ["n"]})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "m1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall("m2", "make_chart", {"kind": "bar", "x": "turn", "y": ["n"], "title": "T"})
+            ),
+            MockLLMProvider.text_response("Gráfico de barras com a contagem por turno."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans: AgentAnswer = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask(
+            "Mostre um gráfico de eleições por turno"
+        )
+        assert ans.status == AnswerStatus.ANSWERED
+        assert len(ans.charts) == 1 and ans.charts[0].png.startswith(PNG_MAGIC)
+        first_error = [t for t in ans.trace if t.get("tool") == "make_chart"][0]
+        assert first_error["ok"] is False and first_error["error_code"] == "CHART_ERROR"
+        assert ans.plot().png.startswith(PNG_MAGIC)
+    html_out = ans.to_html()
+    assert "<img" in html_out and "data:image/png;base64," in html_out
+
+
+def test_local_provider_factory_and_think_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TSZE_LOCAL_BASE_URL", "http://127.0.0.1:9999/v1")
+    model = create_chat_model(model="gpt-oss-20b", provider="local")
+    assert type(model).__name__ == "ChatOpenAI"
+    assert "127.0.0.1:9999" in str(model.openai_api_base)  # type: ignore[attr-defined]
+    with pytest.raises(ValueError):
+        create_chat_model(provider="nuvem-desconhecida")
+
+    text = "<think>passo interno AIzaSyFAKE_SECRET_DO_NOT_LEAK_1</think>Resposta final."
+    assert extract_visible_text(text) == "Resposta final."
+    thoughts = extract_thoughts(text)
+    assert thoughts and "AIza" not in thoughts[0]
+
+
+def test_local_model_registry_and_commands() -> None:
+    assert {"gemma-4-26b-a4b-it", "gemma-4-31b-it", "gpt-oss-20b"} <= set(LOCAL_MODELS)
+    with pytest.raises(KeyError):
+        get_local_model("nao-existe")
+    cmd = build_vllm_command(get_local_model("gpt-oss-20b"), port=8123)
+    assert cmd[:3] == ["vllm", "serve", "openai/gpt-oss-20b"]
+    assert "--enable-auto-tool-choice" in cmd and "8123" in cmd
+    assert "--tool-call-parser" in cmd and "--reasoning-parser" in cmd
+    assert "--quantization" in build_vllm_command(get_local_model("gemma-4-26b-a4b-it"))
+    llama = build_llamacpp_command("/tmp/m.gguf", served_name="x", threads=22)
+    assert llama[0] == "llama-server" and "--jinja" in llama and "22" in llama

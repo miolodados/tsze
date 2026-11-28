@@ -20,6 +20,8 @@ Diagrama didático do que acontece dentro de uma chamada `ChatGoogleGenerativeAI
 
 from __future__ import annotations
 
+import os
+import re
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -44,11 +46,13 @@ from tsze.llm.protocol import (
     ToolDefinition,
 )
 
+_THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+
 
 def extract_visible_text(content: Any) -> str:
     """Extrai apenas texto visível de `AIMessage.content`, descartando raciocínio interno."""
     if isinstance(content, str):
-        return content.strip()
+        return _THINK_RE.sub("", content).strip()
     if isinstance(content, list):
         chunks: list[str] = []
         for item in content:
@@ -68,6 +72,11 @@ def extract_visible_text(content: Any) -> str:
 def extract_thoughts(content: Any) -> list[str]:
     """Extrai blocos de raciocínio interno (`thought=True` / `thinking`) de `AIMessage.content`."""
     thoughts: list[str] = []
+    if isinstance(content, str):
+        for block in _THINK_RE.findall(content):
+            if block.strip():
+                thoughts.append(redact_secrets(block.strip()))
+        return thoughts
     if isinstance(content, list):
         for item in content:
             if not isinstance(item, dict):
@@ -104,12 +113,33 @@ def create_chat_model(
     max_retries: int = 2,
     allow_kaggle_secrets: bool = True,
     include_thoughts: bool = False,
+    provider: str | None = None,
+    base_url: str | None = None,
 ) -> BaseChatModel:
-    """Instancia `ChatGoogleGenerativeAI` com leitura segura da chave de API.
+    """Instancia o modelo de chat LangChain (`gemini` via AI Studio ou `local` OpenAI-compatível).
 
-    Compatível com modelos Gemini (`gemini-flash-latest`, `gemini-3-flash-preview`)
-    e Gemma 4 (`gemma-4-26b-a4b-it`, `gemma-4-31b-it`).
+    `provider="gemini"` (padrão): `ChatGoogleGenerativeAI` com leitura segura da chave.
+    `provider="local"`: `ChatOpenAI` apontando para um servidor local (vLLM TPU ou
+    llama.cpp) em `TSZE_LOCAL_BASE_URL` (padrão `http://127.0.0.1:8000/v1`); nenhuma chave
+    de nuvem é necessária. `TSZE_LLM_BACKEND` define o padrão quando `provider` é omitido.
+
+    Compatível com Gemini (`gemini-flash-latest`) e Gemma 4 (`gemma-4-26b-a4b-it`).
     """
+    chosen = (provider or os.getenv("TSZE_LLM_BACKEND") or "gemini").strip().lower()
+    if chosen == "local":
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=model,
+            base_url=base_url or os.getenv("TSZE_LOCAL_BASE_URL") or "http://127.0.0.1:8000/v1",
+            api_key="local",  # type: ignore[arg-type]
+            temperature=temperature,
+            max_tokens=max_output_tokens,  # type: ignore[call-arg]
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+    if chosen != "gemini":
+        raise ValueError(f"provider inválido: {chosen!r} (use 'gemini' ou 'local').")
     from langchain_google_genai import ChatGoogleGenerativeAI
 
     resolved_key = (api_key or "").strip() or resolve_gemini_api_key(

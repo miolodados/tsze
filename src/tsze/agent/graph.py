@@ -217,6 +217,9 @@ def build_tsze_graph(
         added_tokens = extract_token_usage(ai_msg)
         thoughts = list(state.get("thoughts") or [])
         thoughts.extend(extract_thoughts(ai_msg.content))
+        reasoning_kw = getattr(ai_msg, "additional_kwargs", {}).get("reasoning_content")
+        if isinstance(reasoning_kw, str) and reasoning_kw.strip():
+            thoughts.append(redact_secrets(reasoning_kw.strip()))
         return {
             "messages": [ai_msg],
             "iterations": next_iter,
@@ -284,6 +287,10 @@ def build_tsze_graph(
             elif name == "get_catalog":
                 tname = args.get("table_name")
                 args_preview = f"table_name={tname}" if tname else "catálogo resumido"
+            elif name == "make_chart":
+                args_preview = redact_secrets(
+                    f"kind={args.get('kind')} x={args.get('x')} y={args.get('y')}"
+                )
 
             trace_entry: dict[str, object] = {
                 "iteration": state["iterations"],

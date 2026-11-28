@@ -9,6 +9,12 @@ from enum import StrEnum
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from tsze.agent.charts import (
+    ChartError,
+    ChartImage,
+    auto_chart_spec,
+    render_chart_png,
+)
 from tsze.agent.graph import build_tsze_graph, describe_graph_ascii
 from tsze.agent.prompts import PROMPT_VERSION, build_system_prompt
 from tsze.agent.render import render_answer_html
@@ -70,6 +76,14 @@ class AgentAnswer:
     trace: tuple[dict[str, object], ...] = field(default_factory=tuple)
     executed_sqls: tuple[str, ...] = field(default_factory=tuple)
     thoughts: tuple[str, ...] = field(default_factory=tuple)
+    charts: tuple[ChartImage, ...] = field(default_factory=tuple)
+
+    def plot(self, kind: str = "bar", title: str = "") -> ChartImage:
+        """Gera um gráfico direto do resultado (x = 1ª coluna, y = colunas numéricas)."""
+        if self.result is None:
+            raise ChartError("Esta resposta não tem resultado SQL para plotar.")
+        spec = auto_chart_spec(self.result, kind=kind, title=title)
+        return ChartImage(render_chart_png(self.result, spec), spec)
 
     def to_html(self, *, show_thoughts: bool = True, show_tool_calls: bool = True) -> str:
         """Renderiza a resposta em HTML rico com pensamento e ferramentas retráteis."""
@@ -249,6 +263,7 @@ class TSZeAgent:
             total_tokens=total_tokens,
             trace=tuple(trace),
             thoughts=tuple(thoughts or ()),
+            charts=tuple(router.charts),
         )
 
     @traceable(name="tsze.agent.ask", run_type="chain")

@@ -14,6 +14,7 @@ Arquitetura em camadas (visão geral):
                                                       [ daniellmattos/tse-eleicoes-dados-v2 ]
 """
 
+from tsze.agent.charts import ChartError, ChartImage, ChartSpec
 from tsze.agent.loop import AgentAnswer, AgentConfig, AnswerStatus, TSZeAgent
 from tsze.agent.render import render_answer_html
 from tsze.agent.tracing import langsmith_status
@@ -66,6 +67,9 @@ __all__ = [
     "CaseResult",
     "Catalog",
     "CatalogValidationError",
+    "ChartError",
+    "ChartImage",
+    "ChartSpec",
     "ColumnSpec",
     "DuckDBExecutor",
     "ExecutionError",

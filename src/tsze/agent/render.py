@@ -8,6 +8,7 @@ formata tabelas DuckDB e inclui seções retráteis (`<details>`) para:
 
 from __future__ import annotations
 
+import base64
 import html
 import re
 from typing import TYPE_CHECKING, Any
@@ -202,6 +203,29 @@ def _render_result_table(answer: AgentAnswer) -> str:
     )
 
 
+def _render_charts(answer: AgentAnswer) -> str:
+    if not answer.charts:
+        return ""
+    max_bytes = 600_000
+    imgs: list[str] = []
+    for chart in answer.charts:
+        if len(chart.png) > max_bytes:
+            continue
+        b64 = base64.b64encode(chart.png).decode("ascii")
+        alt = html.escape(chart.spec.title or f"gráfico {chart.spec.kind}")
+        imgs.append(
+            f"<img alt='{alt}' src='data:image/png;base64,{b64}' "
+            "style='max-width:100%;border:1px solid #e2e8f0;border-radius:6px;margin:6px 0;'>"
+        )
+    if not imgs:
+        return ""
+    return (
+        "<div style='margin:12px 0;'>"
+        "<div style='font-weight:600;color:#0f172a;margin-bottom:4px;font-size:13px;'>"
+        "Gráfico</div>" + "".join(imgs) + "</div>"
+    )
+
+
 def _render_thoughts_details(thoughts: tuple[str, ...]) -> str:
     count = len(thoughts)
     summary_label = f"Pensamento do TS-Zé ({count} bloco(s) — clique para expandir)"
@@ -332,7 +356,7 @@ def render_answer_html(
         "margin-bottom:10px;font-size:13.5px;'>"
         f"<strong>Pergunta:</strong> {html.escape(answer.question)}</div>"
         f"<div style='font-size:13.5px;'>{conclusion_html}</div>"
-        f"{table_html}{thoughts_html}{tools_html}"
+        f"{table_html}{_render_charts(answer)}{thoughts_html}{tools_html}"
         "<div style='margin-top:12px;padding-top:8px;border-top:1px solid #e2e8f0;"
         "font-size:11.5px;color:#475569;'>"
         f"<div><strong>Dataset:</strong> <code>{html.escape(answer.dataset_handle)}</code> "
