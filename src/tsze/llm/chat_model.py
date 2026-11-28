@@ -100,8 +100,8 @@ def create_chat_model(
     api_key: str | None = None,
     temperature: float = 0.0,
     max_output_tokens: int = 4096,
-    timeout: float = 60.0,
-    max_retries: int = 5,
+    timeout: float = 120.0,
+    max_retries: int = 2,
     allow_kaggle_secrets: bool = True,
     include_thoughts: bool = False,
 ) -> BaseChatModel:

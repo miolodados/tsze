@@ -38,7 +38,8 @@ class AgentConfig:
     max_iterations: int = 10
     max_tool_calls: int = 14
     max_sql_repairs: int = 3
-    max_duration_seconds: float = 300.0
+    max_duration_seconds: float = 900.0
+    retry_budget_seconds: float = 600.0
     max_total_tokens: int = 96_000
     temperature: float = 0.0
     max_output_tokens: int = 4096
@@ -276,6 +277,7 @@ class TSZeAgent:
             max_tool_calls=self.config.max_tool_calls,
             max_sql_repairs=self.config.max_sql_repairs,
             max_duration_seconds=self.config.max_duration_seconds,
+            retry_budget_seconds=self.config.retry_budget_seconds,
             max_total_tokens=self.config.max_total_tokens,
             start_time=t0,
         )

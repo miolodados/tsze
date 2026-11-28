@@ -120,6 +120,14 @@ class TSZeGraphState(TypedDict):
     thoughts: list[str]
 
 
+def _compute_backoff_seconds(attempt: int, parsed_delay: float | None) -> float:
+    """Calcula espera com backoff exponencial (`5s -> 10s -> 20s -> 40s -> 60s`)."""
+    exp_delay = min(60.0, 5.0 * (2**attempt))
+    if parsed_delay is not None:
+        return min(90.0, max(parsed_delay, exp_delay))
+    return exp_delay
+
+
 def build_tsze_graph(
     chat_model: BaseChatModel,
     router: ToolRouter,
@@ -130,6 +138,7 @@ def build_tsze_graph(
     max_duration_seconds: float,
     max_total_tokens: int,
     start_time: float,
+    retry_budget_seconds: float = 600.0,
 ) -> Any:
     """Constrói e compila o `StateGraph` de raciocínio SQL auditável em DuckDB."""
     tools: list[BaseTool] = build_langchain_tools(router)
@@ -158,8 +167,10 @@ def build_tsze_graph(
         ai_msg: Any = None
         last_code = "LLM_ERROR"
         last_msg = ""
+        retry_started = time.monotonic()
+        retry_attempt = 0
 
-        for retry_attempt in range(5):
+        while True:
             try:
                 ai_msg = bound_model.invoke(state["messages"])
                 break
@@ -173,23 +184,24 @@ def build_tsze_graph(
                 last_msg = redact_secrets(str(exc))
                 last_code, retryable, parsed_delay = _classify_llm_error(last_msg)
 
-            default_delays = (8.0, 15.0, 25.0, 35.0)
-            wait_sec = (
-                parsed_delay
-                if parsed_delay is not None
-                else default_delays[min(retry_attempt, len(default_delays) - 1)]
-            )
-            remaining = max_duration_seconds - (time.monotonic() - start_time)
-            if retryable and retry_attempt < 4 and remaining > (wait_sec + 5.0):
+            now = time.monotonic()
+            elapsed_retry = now - retry_started
+            budget_left = retry_budget_seconds - elapsed_retry
+            session_left = max_duration_seconds - (now - start_time)
+            max_wait = min(budget_left, session_left - 5.0)
+            if retryable and max_wait > 1.0:
+                wait_sec = min(_compute_backoff_seconds(retry_attempt, parsed_delay), max_wait)
                 trace.append(
                     {
                         "iteration": next_iter,
                         "transient_retry": retry_attempt + 1,
                         "code": last_code,
                         "sleep_sec": round(wait_sec, 1),
+                        "elapsed_retry_sec": round(elapsed_retry, 1),
                     }
                 )
                 time.sleep(wait_sec)
+                retry_attempt += 1
                 continue
 
             trace.append({"iteration": next_iter, "llm_error": last_code, "message": last_msg})

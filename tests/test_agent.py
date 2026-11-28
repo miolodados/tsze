@@ -300,3 +300,65 @@ def test_agent_answer_html_and_repr_html_render_collapsed_sections(
     assert "<script>" not in html_out
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
     assert "<strong>2 turnos</strong>" in html_out
+
+
+def test_agent_retries_with_exponential_backoff_and_respects_10min_budget(
+    mini_dataset_root: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    from tsze.llm.protocol import LLMUnavailableError
+
+    clock = {"t": 0.0}
+    sleeps: list[float] = []
+
+    def _fake_monotonic() -> float:
+        return clock["t"]
+
+    def _fake_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock["t"] += sec
+
+    monkeypatch.setattr("tsze.agent.graph.time.monotonic", _fake_monotonic)
+    monkeypatch.setattr("tsze.agent.graph.time.sleep", _fake_sleep)
+    monkeypatch.setattr("tsze.agent.loop.time.monotonic", _fake_monotonic)
+
+    calls = {"n": 0}
+
+    def _flaky_responder(_messages, _tools):  # noqa: ANN001
+        calls["n"] += 1
+        if calls["n"] <= 6:
+            raise LLMUnavailableError("504 DEADLINE_EXCEEDED")
+        return MockLLMProvider.text_response("Recuperado após múltiplas retentativas.")
+
+    catalog = load_default_catalog()
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        cfg = AgentConfig()
+        assert cfg.retry_budget_seconds == 600.0
+        assert cfg.max_duration_seconds == 900.0
+        ans = TSZeAgent(
+            catalog=catalog,
+            executor=ex,
+            provider=MockLLMProvider(responder=_flaky_responder),
+            config=cfg,
+        ).ask("Teste de resiliência")
+
+    # Texto sem SQL executado vira ABSTAINED; o que importa aqui é não terminar em ERROR.
+    assert ans.status != AnswerStatus.ERROR
+    assert "Recuperado" in ans.conclusion
+    assert sleeps == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0]
+
+    # Quando estoura o orçamento de 10 min (600s), encerra com ERROR limpo
+    clock["t"] = 0.0
+    sleeps.clear()
+
+    def _always_down(_messages, _tools):  # noqa: ANN001
+        raise LLMUnavailableError("503 UNAVAILABLE")
+
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans_err = TSZeAgent(
+            catalog=catalog,
+            executor=ex,
+            provider=MockLLMProvider(responder=_always_down),
+        ).ask("Teste estouro de 10 min")
+
+    assert ans_err.status == AnswerStatus.ERROR
+    assert 590.0 <= sum(sleeps) <= 600.0
