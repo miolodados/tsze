@@ -455,17 +455,26 @@ class ToolRouter:
                     "rows": result.row_count,
                 }
             )
-            return {
+            preview_limit = 35
+            preview_rows = result.to_dicts()[:preview_limit]
+            payload: dict[str, Any] = {
                 "ok": True,
                 "query_id": query_id,
                 "executed_sql": result.executed_sql,
                 "columns": list(result.columns),
                 "row_count": result.row_count,
+                "rows_shown": len(preview_rows),
                 "truncated": result.truncated,
                 "truncation_reason": result.truncation_reason,
                 "elapsed_ms": result.elapsed_ms,
-                "rows": result.to_dicts()[:25],
+                "rows": preview_rows,
             }
+            if result.row_count > len(preview_rows):
+                payload["preview_note"] = (
+                    f"Exibindo apenas as primeiras {len(preview_rows)} de {result.row_count} linhas; "
+                    "`make_interactive_chart` e `make_chart` recebem todas as linhas do `query_id`."
+                )
+            return payload
 
         return {
             "ok": False,
