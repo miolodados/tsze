@@ -261,6 +261,27 @@ _KNOWN_DISCOVERED_DESCRIPTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
 }
 
 
+def _first_parquet_file(directory: Path) -> Path | None:
+    """Retorna o primeiro arquivo `.parquet` encontrado em profundidade (evita listar toda a árvore no Drive FUSE)."""
+    stack = [directory]
+    while stack:
+        cur = stack.pop()
+        try:
+            entries = sorted(cur.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        dirs: list[Path] = []
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_file() and entry.suffix == ".parquet":
+                return entry
+            if entry.is_dir():
+                dirs.append(entry)
+        stack.extend(reversed(dirs))
+    return None
+
+
 def discover_catalog_tables(
     dataset_root: Path,
     catalog: Catalog,
@@ -282,7 +303,7 @@ def discover_catalog_tables(
 
     merged_tables: dict[str, TableSpec] = dict(catalog.tables)
     existing_globs = {t.parquet_glob for t in merged_tables.values()}
-    candidates: list[tuple[str, str, str]] = []  # (layer, name, relative_glob)
+    candidates: list[tuple[str, str, str, Path]] = []  # (layer, name, relative_glob, sample_file)
 
     for layer in layers:
         layer_dir = root / layer
@@ -294,8 +315,10 @@ def discover_catalog_tables(
             if entry.is_file() and entry.suffix == ".parquet":
                 name = entry.stem
                 rel_glob = f"{layer}/{entry.name}"
+                sample_file = entry
             elif entry.is_dir():
-                if not any(p.is_file() for p in entry.rglob("*.parquet")):
+                sample_file = _first_parquet_file(entry)
+                if sample_file is None:
                     continue
                 name = entry.name
                 rel_glob = f"{layer}/{entry.name}/**/*.parquet"
@@ -307,18 +330,19 @@ def discover_catalog_tables(
             # Evita colisões entre camadas diferentes preservando o nome da camada
             if name in {c[1] for c in candidates}:
                 name = f"{layer}_{name}"
-            candidates.append((layer, name, rel_glob))
+            candidates.append((layer, name, rel_glob, sample_file))
 
     if not candidates:
         return catalog
 
     con = duckdb.connect(":memory:")
     try:
-        for layer, name, rel_glob in candidates:
-            abs_glob = (root / rel_glob).as_posix().replace("'", "''")
+        for layer, name, rel_glob, sample_file in candidates:
+            # Inspeciona apenas 1 arquivo Parquet de amostra (+ colunas Hive no caminho) para ser <50ms mesmo no Drive FUSE
+            abs_sample = sample_file.as_posix().replace("'", "''")
             try:
                 rows = con.execute(
-                    f"DESCRIBE SELECT * FROM read_parquet('{abs_glob}', hive_partitioning=true)"
+                    f"DESCRIBE SELECT * FROM read_parquet('{abs_sample}', hive_partitioning=true)"
                 ).fetchall()
             except Exception:
                 continue

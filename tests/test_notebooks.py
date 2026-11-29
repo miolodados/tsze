@@ -36,6 +36,7 @@ def test_notebooks_valid_compile_ptbr_and_secret_free() -> None:
             compile(cell_src, f"{nb_path.name}#cell{idx}", "exec")
             assert "tse = TSZeAgent" not in cell_src, f"Use `tsze = TSZeAgent` em {nb_path.name}"
             assert "display(tse.ask" not in cell_src, f"Use `tsze.pergunta(...)` sem display() em {nb_path.name}"
+            assert "#egg=" not in cell_src, f"Use sintaxe PEP 508 (`pkg @ git+...`) em vez de `#egg=` em {nb_path.name}"
 
     mvp_path = REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb"
     mvp_nb = json.loads(mvp_path.read_text(encoding="utf-8"))
@@ -44,3 +45,15 @@ def test_notebooks_valid_compile_ptbr_and_secret_free() -> None:
     assert "Tribunal Superior Eleitoral" in mvp_raw
     assert "não oficial" in mvp_raw.lower()
     assert "free tier" in mvp_raw.lower()
+
+
+def test_notebook_04_defaults_and_questions() -> None:
+    nb04 = json.loads((REPO_ROOT / "notebooks" / "04_tsze_local_llm_tpu.ipynb").read_text(encoding="utf-8"))
+    nb04_raw = "\n".join("".join(c.get("source", [])) for c in nb04["cells"])
+    assert 'MODEL   = "gemma-4-31b-it"' in nb04_raw
+    assert "discover_all_tables=True" in nb04_raw
+    assert "include_thoughts=True" in nb04_raw
+    assert "O que você é capaz de fazer?" in nb04_raw
+    assert "Quem ganhou e por qual margem as eleições presidenciais de 2026?" in nb04_raw
+    assert "VOTER_VOTE_COMPUTED" in nb04_raw
+    assert "iniciar_local(" in nb04_raw

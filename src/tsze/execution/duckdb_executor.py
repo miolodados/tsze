@@ -107,7 +107,12 @@ class DuckDBExecutor:
                 view_sql = (
                     f"CREATE TEMP VIEW \"{safe_name}\" AS SELECT * FROM read_parquet('{abs_glob}', hive_partitioning=true)"
                 )
-                conn.execute(view_sql)
+                try:
+                    conn.execute(view_sql)
+                except Exception:
+                    if require_all_tables:
+                        raise
+                    continue
                 self._registered_views.append(table.name)
 
             # Views baseadas em Parquet permanecem restritas por allowed_directories=[dataset_root]

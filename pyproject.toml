@@ -29,37 +29,37 @@ dependencies = [
 
 [project.optional-dependencies]
 agent = [
-    "langchain>=0.3.0",
-    "langchain-core>=0.3.0",
+    "langchain>=1.0.0",
+    "langchain-core>=1.5.0",
     "langchain-google-genai>=2.0.0",
-    "langgraph>=0.2.0",
+    "langgraph>=1.0.0",
     "langsmith>=0.2.0",
 ]
 gemini = [
-    "langchain>=0.3.0",
-    "langchain-core>=0.3.0",
+    "langchain>=1.0.0",
+    "langchain-core>=1.5.0",
     "langchain-google-genai>=2.0.0",
-    "langgraph>=0.2.0",
+    "langgraph>=1.0.0",
     "langsmith>=0.2.0",
 ]
 viz = [
     "matplotlib>=3.8.0",
 ]
 local = [
-    "langchain>=0.3.0",
-    "langchain-core>=0.3.0",
-    "langchain-openai>=0.3.0",
-    "langgraph>=0.2.0",
+    "langchain>=1.0.0",
+    "langchain-core>=1.5.0",
+    "langchain-openai>=1.0.0",
+    "langgraph>=1.0.0",
     "langsmith>=0.2.0",
     "matplotlib>=3.8.0",
 ]
 dev = [
     "ipykernel>=6.29.0",
-    "langchain>=0.3.0",
-    "langchain-core>=0.3.0",
+    "langchain>=1.0.0",
+    "langchain-core>=1.5.0",
     "langchain-google-genai>=2.0.0",
-    "langchain-openai>=0.3.0",
-    "langgraph>=0.2.0",
+    "langchain-openai>=1.0.0",
+    "langgraph>=1.0.0",
     "langsmith>=0.2.0",
     "matplotlib>=3.8.0",
     "mypy>=1.11.0",
