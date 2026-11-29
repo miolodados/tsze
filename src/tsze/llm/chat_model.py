@@ -184,10 +184,27 @@ def create_chat_model(
     if chosen == "local":
         from langchain_openai import ChatOpenAI
 
+        class _LocalReasoningChatOpenAI(ChatOpenAI):
+            """Preserva `reasoning_content` / `reasoning` do vLLM que o `ChatOpenAI` padrão descarta."""
+
+            def _create_chat_result(self, response: Any, generation_info: dict[str, Any] | None = None) -> ChatResult:
+                result = super()._create_chat_result(response, generation_info=generation_info)
+                raw = (
+                    response.model_dump()
+                    if hasattr(response, "model_dump")
+                    else (response if isinstance(response, dict) else {})
+                )
+                for gen, choice in zip(result.generations, raw.get("choices") or [], strict=False):
+                    msg_dict = choice.get("message") or {}
+                    reasoning = msg_dict.get("reasoning_content") or msg_dict.get("reasoning")
+                    if isinstance(reasoning, str) and reasoning.strip():
+                        gen.message.additional_kwargs["reasoning_content"] = reasoning.strip()
+                return result
+
         local_extra: dict[str, Any] = {}
         if include_thoughts:
             local_extra["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
-        return ChatOpenAI(
+        return _LocalReasoningChatOpenAI(
             model=model,
             base_url=base_url or os.getenv("TSZE_LOCAL_BASE_URL") or "http://127.0.0.1:8000/v1",
             api_key="local",  # type: ignore[arg-type]

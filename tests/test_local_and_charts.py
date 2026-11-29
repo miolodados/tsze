@@ -112,7 +112,8 @@ def test_agent_make_chart_embeds_png_in_html_and_requires_prior_query(
 def test_local_provider_factory_and_think_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TSZE_LOCAL_BASE_URL", "http://127.0.0.1:9999/v1")
     model = create_chat_model(model="gpt-oss-20b", provider="local")
-    assert type(model).__name__ == "ChatOpenAI"
+    from langchain_openai import ChatOpenAI
+    assert isinstance(model, ChatOpenAI)
     assert "127.0.0.1:9999" in str(model.openai_api_base)  # type: ignore[attr-defined]
     with pytest.raises(ValueError):
         create_chat_model(provider="nuvem-desconhecida")
@@ -260,3 +261,47 @@ def test_enable_logging_configures_loggers() -> None:
     assert logging.getLogger("langchain").level == logging.INFO
     assert logging.getLogger("langsmith").level == logging.INFO
     assert logging.getLogger("vllm").level == logging.INFO
+
+
+def test_discover_root_level_bronze_tables_like_fact_boletim_urna(mini_dataset_root: Path) -> None:
+    import polars as pl
+
+    bu_dir = mini_dataset_root / "fact_boletim_urna" / "turn=2" / "uf=SP"
+    bu_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"nm_votavel": ["CAND A", "CAND B"], "qt_votos": [100, 80]}).write_parquet(
+        bu_dir / "part-0.parquet"
+    )
+    catalog = load_default_catalog()
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog, discover_all_tables=True) as ex:
+        assert "fact_boletim_urna" in ex.registered_views
+        assert ex.catalog.tables["fact_boletim_urna"].layer == "bronze"
+        res = ex.execute("SELECT nm_votavel, SUM(qt_votos) AS v FROM fact_boletim_urna GROUP BY 1 ORDER BY 2 DESC")
+        assert res.rows[0] == ("CAND A", 100)
+
+
+def test_local_chat_openai_preserves_vllm_reasoning_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tsze.llm.chat_model import extract_message_thoughts
+
+    monkeypatch.setenv("TSZE_LOCAL_BASE_URL", "http://127.0.0.1:9999/v1")
+    model = create_chat_model(model="gemma-4-31b-it", provider="local", include_thoughts=True)
+    fake_vllm_response = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "gemma-4-31b-it",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Resposta final.",
+                    "reasoning_content": "Analisando a tabela fact_boletim_urna...",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+    }
+    chat_res = model._create_chat_result(fake_vllm_response)  # type: ignore[attr-defined]
+    ai_msg = chat_res.generations[0].message
+    assert extract_message_thoughts(ai_msg) == ["Analisando a tabela fact_boletim_urna..."]
