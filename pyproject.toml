@@ -79,6 +79,7 @@ packages = ["src/tsze"]
 "src/tsze/benchmark/cases.yml" = "tsze/benchmark/cases.yml"
 "src/tsze/skills/builtin/ztd-charts/SKILL.md" = "tsze/skills/builtin/ztd-charts/SKILL.md"
 "src/tsze/skills/builtin/brazil-electoral-visuals/SKILL.md" = "tsze/skills/builtin/brazil-electoral-visuals/SKILL.md"
+"src/tsze/visuals/brazil_geo.json" = "tsze/visuals/brazil_geo.json"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

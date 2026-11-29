@@ -26,6 +26,7 @@ from tsze.visuals.brazil import (
     get_party_visual,
     get_state_visual,
     infer_entity_colors,
+    load_brazil_geo,
     render_party_badge_html,
     render_state_flag_svg,
 )
@@ -217,7 +218,15 @@ def _render_brazil_map_html(
     rows: list[dict[str, Any]],
     spec: InteractiveChartSpec,
 ) -> str:
-    """Renderiza mapa interativo das 27 UFs (+ ZZ) em grade geográfica 100% offline."""
+    """Renderiza mapa vetorial SVG real das 27 UFs (malha oficial IBGE, domínio público).
+
+    Suporta 3 modos interativos sem dependências externas:
+    - Coroplético (escala contínua por intensidade da métrica)
+    - Bolhas (mapa neutro com círculos proporcionais ao valor)
+    - Cores das UFs (paleta oficial de cada estado)
+    """
+    import math
+
     y_col = spec.y[0]
     by_uf: dict[str, float] = {}
     for row in rows:
@@ -232,6 +241,10 @@ def _render_brazil_map_html(
             f"com valores numéricos em '{y_col}'."
         )
 
+    geo = load_brazil_geo()
+    view_box = str(geo["viewBox"])
+    geo_states: dict[str, dict[str, Any]] = geo["states"]  # type: ignore[assignment]
+
     vals = list(by_uf.values())
     vmin, vmax = min(vals), max(vals)
     total = sum(vals)
@@ -239,34 +252,101 @@ def _render_brazil_map_html(
     rank_map = {uf: idx + 1 for idx, (uf, _) in enumerate(ranked)}
     top_uf = ranked[0][0]
 
-    tile_data: dict[str, dict[str, Any]] = {}
+    # Pequenos estados litorâneos/DF onde o rótulo interno é omitido para evitar poluição
+    compact_ufs = {"DF", "SE", "AL", "RN", "PB", "PE", "ES", "RJ"}
+
+    state_data: dict[str, dict[str, Any]] = {}
+    svg_paths: list[str] = []
+    svg_labels: list[str] = []
+    svg_bubbles: list[str] = []
+
     for uf, st in BRAZIL_STATES.items():
-        if uf == "ZZ" and uf not in by_uf:
-            continue
         val = by_uf.get(uf)
         norm = 0.0 if val is None else (1.0 if vmax == vmin else (val - vmin) / (vmax - vmin))
-        choro_hex = "#f1f5f9" if val is None else _hex_lerp("#dbeafe", "#1d4ed8", norm)
-        choro_text = "#64748b" if val is None else ("#ffffff" if norm >= 0.55 else "#0f172a")
+        # Paleta editorial azul-petróleo limpa
+        choro_hex = "#e2e8f0" if val is None else _hex_lerp("#cffafe", "#0f4c81", norm)
+        label_fill = "#475569" if val is None else ("#ffffff" if norm >= 0.52 else "#0f172a")
         share_pct = (val / total * 100.0) if (val is not None and total > 0) else None
-        tile_data[uf] = {
+        radius = 0.0 if (val is None or vmax <= 0) else round(5.5 + 28.0 * math.sqrt(max(0.0, val) / vmax), 1)
+
+        state_data[uf] = {
             "uf": uf,
             "name": st.name,
             "region": st.region,
-            "col": st.grid_col,
-            "row": st.grid_row,
             "value": val,
             "valueFmt": _fmt_compact(val) if val is not None else "—",
             "sharePct": round(share_pct, 2) if share_pct is not None else None,
             "rank": rank_map.get(uf),
             "choroColor": choro_hex,
-            "choroText": choro_text,
+            "labelColor": label_fill,
             "stateColor": st.primary_color,
             "flagSvg": render_state_flag_svg(uf, width=22, height=14),
         }
 
+        if uf not in geo_states:
+            continue
+        g = geo_states[uf]
+        d_path = str(g["d"])
+        cx, cy = float(g["cx"]), float(g["cy"])
+
+        svg_paths.append(
+            f"<path class='tsze-uf-path' data-uf='{uf}' d='{d_path}' "
+            f"fill='{choro_hex}' stroke='#ffffff' stroke-width='1.35' stroke-linejoin='round' "
+            "style='cursor:pointer;transition:fill 0.16s ease,opacity 0.16s ease,filter 0.12s ease;'/>"
+        )
+        if uf not in compact_ufs:
+            svg_labels.append(
+                f"<text class='tsze-uf-label' data-uf='{uf}' x='{cx}' y='{cy}' "
+                f"text-anchor='middle' dominant-baseline='central' fill='{label_fill}' "
+                "style='font-size:11px;font-weight:700;pointer-events:none;user-select:none;'>"
+                f"{uf}</text>"
+            )
+        if radius > 0:
+            svg_bubbles.append(
+                f"<g class='tsze-uf-bubble' data-uf='{uf}' style='display:none;cursor:pointer;'>"
+                f"<circle cx='{cx}' cy='{cy}' r='{radius}' fill='{st.primary_color}' fill-opacity='0.78' "
+                "stroke='#0f172a' stroke-width='1.1'/>"
+                + (
+                    f"<text x='{cx}' y='{cy}' text-anchor='middle' dominant-baseline='central' "
+                    "fill='#ffffff' style='font-size:9.5px;font-weight:700;pointer-events:none;'>"
+                    f"{uf}</text>"
+                    if radius >= 12.5
+                    else ""
+                )
+                + "</g>"
+            )
+
+    zz_chip = ""
+    if "ZZ" in by_uf:
+        zz = state_data["ZZ"]
+        zz_chip = (
+            "<button type='button' class='tsze-uf-chip' data-uf='ZZ' "
+            "style='margin-top:8px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;"
+            "border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;"
+            "font-size:11.5px;font-weight:600;cursor:pointer;'>"
+            f"{zz['flagSvg']}<span>Exterior (ZZ): {html.escape(zz['valueFmt'])}</span></button>"
+        )
+
+    top5_items = []
+    for uf_k, _ in ranked[:5]:
+        sd = state_data[uf_k]
+        top5_items.append(
+            f"<button type='button' class='tsze-top-row' data-uf='{uf_k}' "
+            "style='width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;"
+            "padding:5px 7px;border:none;border-radius:6px;background:transparent;cursor:pointer;"
+            "font-size:12px;color:#1e293b;text-align:left;'>"
+            f"<span style='display:inline-flex;align-items:center;gap:6px;'>"
+            f"<span style='color:#64748b;font-weight:600;width:18px;'>#{sd['rank']}</span>"
+            f"{sd['flagSvg']}<strong>{uf_k}</strong></span>"
+            f"<span style='font-variant-numeric:tabular-nums;font-weight:600;'>{html.escape(sd['valueFmt'])}</span>"
+            "</button>"
+        )
+
     mount_id = f"tsze-brmap-{uuid.uuid4().hex[:8]}"
     title_html = html.escape(spec.title or f"Mapa do Brasil — {y_col}")
-    subtitle_html = html.escape(spec.subtitle or f"{len(by_uf)} UFs com dados · passe o mouse ou clique em um estado")
+    subtitle_html = html.escape(
+        spec.subtitle or f"{len(by_uf)} UFs com dados · passe o mouse ou clique em um estado (malha IBGE)"
+    )
     takeaway_html = html.escape(spec.takeaway) if spec.takeaway else ""
     payload_json = _safe_json(
         {
@@ -274,61 +354,61 @@ def _render_brazil_map_html(
             "totalFmt": _fmt_compact(total),
             "minFmt": _fmt_compact(vmin),
             "maxFmt": _fmt_compact(vmax),
-            "defaultUf": spec.highlight.upper() if spec.highlight and spec.highlight.upper() in tile_data else top_uf,
+            "defaultUf": (
+                spec.highlight.upper()
+                if spec.highlight and spec.highlight.upper() in state_data
+                else top_uf
+            ),
             "countWithData": len(by_uf),
-            "tiles": tile_data,
+            "states": state_data,
         }
     )
 
-    tiles_html_parts: list[str] = []
-    for uf, td in tile_data.items():
-        col_css = td["col"] + 1
-        row_css = td["row"] + 1
-        tiles_html_parts.append(
-            f"<button type='button' class='tsze-uf-tile' data-uf='{uf}' "
-            f"style='grid-column:{col_css};grid-row:{row_css};background:{td['choroColor']};color:{td['choroText']};"
-            "border:1px solid rgba(15,23,42,0.12);border-radius:8px;padding:4px 2px;cursor:pointer;"
-            "display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"
-            "transition:transform 0.12s ease,box-shadow 0.12s ease;min-height:52px;font-family:inherit;'>"
-            f"<span style='display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;'>"
-            f"{td['flagSvg']}<span>{uf}</span></span>"
-            f"<span style='font-size:10px;opacity:0.9;font-variant-numeric:tabular-nums;'>{html.escape(td['valueFmt'])}</span>"
-            "</button>"
-        )
-
     takeaway_block = (
-        f"<div style='margin-top:10px;padding:8px 12px;border-radius:8px;background:#f8fafc;"
-        f"border-left:3px solid #1d4ed8;font-size:12.5px;font-weight:600;color:#0f172a;'>"
+        f"<div style='margin-top:12px;padding:9px 12px;border-radius:8px;background:#f8fafc;"
+        f"border-left:3px solid #0f4c81;font-size:12.5px;font-weight:600;color:#0f172a;'>"
         f"{takeaway_html}</div>"
         if takeaway_html
         else ""
     )
 
     return f"""
-<div id="{mount_id}" style="margin:12px 0;padding:16px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#0f172a;">
-  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;">
+<div id="{mount_id}" style="margin:12px 0;padding:16px;border:1px solid #e2e8f0;border-radius:14px;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#0f172a;">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;">
     <div>
-      <div style="font-size:15px;font-weight:700;color:#0f172a;">{title_html}</div>
+      <div style="font-size:15.5px;font-weight:700;color:#0f172a;">{title_html}</div>
       <div style="font-size:12px;color:#64748b;margin-top:2px;">{subtitle_html}</div>
     </div>
-    <div style="display:inline-flex;gap:4px;background:#f1f5f9;padding:3px;border-radius:8px;">
-      <button type="button" data-mode="choro" style="border:none;border-radius:6px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;background:#1d4ed8;color:#ffffff;">Coroplético</button>
+    <div style="display:inline-flex;gap:3px;background:#f1f5f9;padding:3px;border-radius:8px;">
+      <button type="button" data-mode="choro" style="border:none;border-radius:6px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;background:#0f4c81;color:#ffffff;">Coroplético</button>
+      <button type="button" data-mode="bubbles" style="border:none;border-radius:6px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;background:transparent;color:#475569;">Bolhas</button>
       <button type="button" data-mode="state" style="border:none;border-radius:6px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;background:transparent;color:#475569;">Cores das UFs</button>
     </div>
   </div>
-  <div style="display:grid;grid-template-columns:minmax(280px,1.5fr) minmax(200px,1fr);gap:14px;align-items:start;">
-    <div class="tsze-map-grid" style="display:grid;grid-template-columns:repeat(8,minmax(42px,1fr));gap:4px;">
-      {"".join(tiles_html_parts)}
+  <div style="display:grid;grid-template-columns:minmax(300px,1.55fr) minmax(215px,1fr);gap:16px;align-items:center;">
+    <div style="position:relative;background:#f8fafc;border:1px solid #f1f5f9;border-radius:12px;padding:8px;">
+      <svg viewBox="{view_box}" style="width:100%;height:auto;display:block;max-height:460px;" role="img" aria-label="Mapa do Brasil por UF">
+        <g class="tsze-map-paths">{"".join(svg_paths)}</g>
+        <g class="tsze-map-labels">{"".join(svg_labels)}</g>
+        <g class="tsze-map-bubbles">{"".join(svg_bubbles)}</g>
+      </svg>
+      {zz_chip}
     </div>
-    <div class="tsze-map-detail" style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;background:#f8fafc;">
-      <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;">Estado selecionado</div>
-      <div data-role="uf-title" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;margin-top:6px;"></div>
-      <div data-role="uf-region" style="font-size:12px;color:#64748b;margin-top:2px;"></div>
-      <div data-role="uf-value" style="font-size:22px;font-weight:800;color:#1d4ed8;margin-top:10px;font-variant-numeric:tabular-nums;"></div>
-      <div data-role="uf-meta" style="font-size:12px;color:#334155;margin-top:4px;"></div>
-      <div style="margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
-        <div>Escala: <strong>{html.escape(_fmt_compact(vmin))}</strong> → <strong>{html.escape(_fmt_compact(vmax))}</strong></div>
-        <div style="height:6px;border-radius:999px;margin-top:5px;background:linear-gradient(90deg,#dbeafe,#1d4ed8);"></div>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;background:#f8fafc;">
+        <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;">Estado selecionado</div>
+        <div data-role="uf-title" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;margin-top:6px;"></div>
+        <div data-role="uf-region" style="font-size:12px;color:#64748b;margin-top:2px;"></div>
+        <div data-role="uf-value" style="font-size:24px;font-weight:800;color:#0f4c81;margin-top:8px;font-variant-numeric:tabular-nums;"></div>
+        <div data-role="uf-meta" style="font-size:12px;color:#334155;margin-top:3px;"></div>
+        <div style="margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
+          <div>Escala: <strong>{html.escape(_fmt_compact(vmin))}</strong> → <strong>{html.escape(_fmt_compact(vmax))}</strong></div>
+          <div style="height:6px;border-radius:999px;margin-top:5px;background:linear-gradient(90deg,#cffafe,#0f4c81);"></div>
+        </div>
+      </div>
+      <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#ffffff;">
+        <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;margin-bottom:4px;">Top 5 UFs</div>
+        {"".join(top5_items)}
       </div>
     </div>
   </div>
@@ -339,7 +419,10 @@ def _render_brazil_map_html(
   const root = document.getElementById("{mount_id}");
   if (!root) return;
   const payload = {payload_json};
-  const tiles = root.querySelectorAll(".tsze-uf-tile");
+  const paths = root.querySelectorAll(".tsze-uf-path");
+  const labels = root.querySelectorAll(".tsze-uf-label");
+  const bubbles = root.querySelectorAll(".tsze-uf-bubble");
+  const extras = root.querySelectorAll(".tsze-top-row, .tsze-uf-chip");
   const titleEl = root.querySelector('[data-role="uf-title"]');
   const regionEl = root.querySelector('[data-role="uf-region"]');
   const valueEl = root.querySelector('[data-role="uf-value"]');
@@ -348,12 +431,13 @@ def _render_brazil_map_html(
   let mode = "choro";
 
   function selectUf(uf) {{
-    const d = payload.tiles[uf];
+    const d = payload.states[uf];
     if (!d) return;
-    tiles.forEach((btn) => {{
-      const active = btn.dataset.uf === uf;
-      btn.style.boxShadow = active ? "0 0 0 2px #0f172a" : "none";
-      btn.style.transform = active ? "scale(1.04)" : "scale(1)";
+    paths.forEach((p) => {{
+      const active = p.dataset.uf === uf;
+      p.setAttribute("stroke", active ? "#0f172a" : "#ffffff");
+      p.setAttribute("stroke-width", active ? "2.4" : "1.35");
+      p.style.opacity = active ? "1" : (mode === "bubbles" ? "0.92" : "0.94");
     }});
     titleEl.innerHTML = `${{d.flagSvg}} <span>${{d.name}} (${{d.uf}})</span>`;
     regionEl.textContent = `Região ${{d.region}}`;
@@ -367,25 +451,42 @@ def _render_brazil_map_html(
     mode = nextMode;
     modeBtns.forEach((b) => {{
       const active = b.dataset.mode === mode;
-      b.style.background = active ? "#1d4ed8" : "transparent";
+      b.style.background = active ? "#0f4c81" : "transparent";
       b.style.color = active ? "#ffffff" : "#475569";
     }});
-    tiles.forEach((btn) => {{
-      const d = payload.tiles[btn.dataset.uf];
+    paths.forEach((p) => {{
+      const d = payload.states[p.dataset.uf];
       if (!d) return;
-      if (mode === "state") {{
-        btn.style.background = d.value === null ? "#f1f5f9" : d.stateColor;
-        btn.style.color = d.value === null ? "#64748b" : "#ffffff";
+      if (mode === "bubbles") {{
+        p.setAttribute("fill", "#eaeef3");
+      }} else if (mode === "state") {{
+        p.setAttribute("fill", d.value === null ? "#e2e8f0" : d.stateColor);
       }} else {{
-        btn.style.background = d.choroColor;
-        btn.style.color = d.choroText;
+        p.setAttribute("fill", d.choroColor);
       }}
+    }});
+    labels.forEach((lb) => {{
+      const d = payload.states[lb.dataset.uf];
+      if (!d) return;
+      lb.style.display = mode === "bubbles" ? "none" : "block";
+      lb.setAttribute("fill", mode === "state" ? "#ffffff" : d.labelColor);
+    }});
+    bubbles.forEach((g) => {{
+      g.style.display = mode === "bubbles" ? "block" : "none";
     }});
   }}
 
-  tiles.forEach((btn) => {{
-    btn.addEventListener("mouseenter", () => selectUf(btn.dataset.uf));
-    btn.addEventListener("click", () => selectUf(btn.dataset.uf));
+  paths.forEach((el) => {{
+    el.addEventListener("mouseenter", () => selectUf(el.dataset.uf));
+    el.addEventListener("click", () => selectUf(el.dataset.uf));
+  }});
+  bubbles.forEach((el) => {{
+    el.addEventListener("mouseenter", () => selectUf(el.dataset.uf));
+    el.addEventListener("click", () => selectUf(el.dataset.uf));
+  }});
+  extras.forEach((el) => {{
+    el.addEventListener("mouseenter", () => selectUf(el.dataset.uf));
+    el.addEventListener("click", () => selectUf(el.dataset.uf));
   }});
   modeBtns.forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
   selectUf(payload.defaultUf);

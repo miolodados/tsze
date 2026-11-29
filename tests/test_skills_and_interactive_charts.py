@@ -196,3 +196,13 @@ def test_interactive_chart_with_party_badges_and_duplicate_guard(
         t.get("tool") == "make_interactive_chart" and t.get("error_code") == "CHART_ERROR"
         for t in ans.trace
     )
+
+
+def test_ztd_skill_documents_all_30_interactive_chart_kinds() -> None:
+    from tsze.agent.interactive_charts import INTERACTIVE_CHART_KINDS
+
+    reg = load_default_skill_registry()
+    doc = reg.get("ztd-charts")
+    assert doc is not None
+    missing = [k for k in INTERACTIVE_CHART_KINDS if f"`{k}`" not in doc.body]
+    assert missing == [], f"Tipos ausentes em ztd-charts/SKILL.md: {missing}"

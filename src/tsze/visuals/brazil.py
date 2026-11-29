@@ -10,7 +10,10 @@ Governança de direitos autorais:
 
 from __future__ import annotations
 
+import functools
 import html
+import json
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -204,3 +207,10 @@ def infer_entity_colors(values: Iterable[object]) -> tuple[str | None, dict[str,
         return ("party", party_matched)
 
     return (None, {})
+
+
+@functools.lru_cache(maxsize=1)
+def load_brazil_geo() -> dict[str, object]:
+    """Carrega os polígonos SVG simplificados das 27 UFs (malha oficial IBGE, domínio público)."""
+    geo_path = Path(__file__).resolve().parent / "brazil_geo.json"
+    return json.loads(geo_path.read_text(encoding="utf-8"))

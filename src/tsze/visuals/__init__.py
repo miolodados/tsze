@@ -8,6 +8,7 @@ from tsze.visuals.brazil import (
     get_party_visual,
     get_state_visual,
     infer_entity_colors,
+    load_brazil_geo,
     render_party_badge_html,
     render_state_flag_svg,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "get_party_visual",
     "get_state_visual",
     "infer_entity_colors",
+    "load_brazil_geo",
     "render_party_badge_html",
     "render_state_flag_svg",
 ]
