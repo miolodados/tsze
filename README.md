@@ -117,7 +117,17 @@ with DuckDBExecutor(dataset_root=Path("/caminho/para/tse-eleicoes-dados-v2"), ca
 
 ---
 
-## 5. Uso com o Agente (Gemini Flash ou Mock Offline)
+## 5. Uso Rápido com LLM Local (`iniciar_local` + logs em tempo real)
+
+```python
+from tsze import iniciar_local
+
+# Ativa logs (TS-Zé, vLLM, HTTPX, LangChain, LangSmith), descobre Gold/Silver/Bronze e sobe o Gemma 4 31B local
+tsze = iniciar_local(model="gemma-4-31b-it", verbose=True)
+tsze.pergunta("Quem ganhou e por qual margem as eleições presidenciais de 2026?")
+```
+
+## 6. Uso com o Agente (Gemini Flash ou Mock Offline)
 
 ```python
 from pathlib import Path
@@ -132,8 +142,8 @@ catalog = load_default_catalog()
 provider = GeminiProvider.from_env()  # lê GEMINI_API_KEY / GOOGLE_API_KEY (nunca hardcode!)
 
 with DuckDBExecutor(dataset_root=Path("/caminho/para/tse-eleicoes-dados-v2"), catalog=catalog) as ex:
-    agent = TSZeAgent(catalog=catalog, executor=ex, provider=provider)
-    answer = agent.ask("Quais os 5 estados com maior comparecimento oficial no 1º turno?")
+    tsze = TSZeAgent(catalog=catalog, executor=ex, provider=provider)
+    answer = tsze.pergunta("Quais os 5 estados com maior comparecimento oficial no 1º turno?")
     print(answer.to_markdown())
 ```
 
@@ -162,8 +172,8 @@ with DuckDBExecutor(dataset_root=Path("/caminho/para/tse-eleicoes-dados-v2"), ca
 - [docs/benchmark_report.md](docs/benchmark_report.md) — Relatório reproduzível do benchmark independente sobre os dados reais de 2026.
 - [notebooks/01_core_walkthrough_and_benchmark.ipynb](notebooks/01_core_walkthrough_and_benchmark.ipynb) — Walkthrough didático do core e do benchmark em CPU.
 - [notebooks/02_live_agent_evaluation_gemini_gemma.ipynb](notebooks/02_live_agent_evaluation_gemini_gemma.ipynb) — Avaliação ao vivo de 12 perguntas (fáceis, governança e difíceis multi-loop) comparando `gemini-flash-latest` e `gemma-4-26b-a4b-it`.
-- [notebooks/03_tsze_quick_demo_display.ipynb](notebooks/03_tsze_quick_demo_display.ipynb) — Demonstração rápida (3 perguntas) usando `display(agent.ask(...))` com renderização HTML e blocos retráteis de pensamento e ferramentas.
-- [notebooks/04_tsze_local_llm_tpu.ipynb](notebooks/04_tsze_local_llm_tpu.ipynb) — Alternativa 100% local (`provider="local"`, vLLM / llama.cpp) com Gemma 4 / `gpt-oss-20b` / Qwen3, gráficos declarativos (`make_chart`) e cabeçalho configurável.
+- [notebooks/03_tsze_quick_demo_display.ipynb](notebooks/03_tsze_quick_demo_display.ipynb) — Demonstração rápida usando `tsze.pergunta(...)` (sem `display()`) com UI minimalista estilo Open WebUI e descoberta automática de camadas (`gold`, `silver`, `bronze`).
+- [notebooks/04_tsze_local_llm_tpu.ipynb](notebooks/04_tsze_local_llm_tpu.ipynb) — Alternativa 100% local (`provider="local"`, vLLM / llama.cpp) com **Gemma 4 31B** padrão, pensamentos locais habilitados (`include_thoughts=True`), acesso a todas as camadas (`discover_all_tables=True`, incluindo `fact_urna_event` e Bronze), limites amplos para perguntas complexas e gráficos empilhados (`stacked_area` / `stacked_bar`).
 - [notebooks/tsze_mvp_kaggle.ipynb](notebooks/tsze_mvp_kaggle.ipynb) — Notebook de referência ponta a ponta para Kaggle/Colab com outputs gravados.
 
 ---

@@ -248,3 +248,15 @@ def test_agent_make_chart_repeated_without_new_query_still_aborts(
         ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask("Gráfico por turno")
     assert ans.status == AnswerStatus.ABSTAINED
     assert any(t.get("repeated_tool_call") == "make_chart" for t in ans.trace)
+
+
+def test_enable_logging_configures_loggers() -> None:
+    import logging
+    from tsze import enable_logging
+
+    enable_logging(level="INFO", tsze_level="DEBUG", vllm_level="INFO", httpx_level="INFO")
+    assert logging.getLogger("tsze").level == logging.DEBUG
+    assert logging.getLogger("httpx").level == logging.INFO
+    assert logging.getLogger("langchain").level == logging.INFO
+    assert logging.getLogger("langsmith").level == logging.INFO
+    assert logging.getLogger("vllm").level == logging.INFO

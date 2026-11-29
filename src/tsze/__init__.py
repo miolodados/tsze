@@ -15,6 +15,8 @@ Arquitetura em camadas (visão geral):
 """
 
 from tsze.agent.charts import ChartError, ChartImage, ChartSpec
+from tsze.bootstrap import iniciar_local, start_local_agent
+from tsze.logging_utils import enable_logging
 from tsze.agent.loop import AgentAnswer, AgentConfig, AnswerStatus, TSZeAgent
 from tsze.agent.render import render_answer_html
 from tsze.agent.tracing import langsmith_status
@@ -70,6 +72,9 @@ __all__ = [
     "ChartError",
     "ChartImage",
     "ChartSpec",
+    "enable_logging",
+    "iniciar_local",
+    "start_local_agent",
     "ColumnSpec",
     "DuckDBExecutor",
     "ExecutionError",

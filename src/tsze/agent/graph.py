@@ -37,6 +37,7 @@ O que o LangGraph gerencia automaticamente em cada ciclo ("superstep"):
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Annotated, Any, TypedDict
@@ -51,6 +52,8 @@ from tsze.agent.tools import ToolRouter, build_langchain_tools
 from tsze.llm.chat_model import extract_message_thoughts, extract_token_usage
 from tsze.llm.gemini_provider import redact_secrets
 from tsze.llm.protocol import LLMError
+
+logger = logging.getLogger("tsze.agent.graph")
 
 _RETRY_DELAY_RE = re.compile(
     r"retryDelay['\":\s]+(\d+(?:\.\d+)?)s|retry in (\d+(?:\.\d+)?)s",
@@ -170,6 +173,8 @@ def build_tsze_graph(
         retry_started = time.monotonic()
         retry_attempt = 0
 
+        logger.info("[iter %d] Enviando %d mensagem(ns) ao LLM...", next_iter, len(state["messages"]))
+        _llm_t0 = time.monotonic()
         while True:
             try:
                 ai_msg = bound_model.invoke(state["messages"])
@@ -216,7 +221,17 @@ def build_tsze_graph(
             ai_msg = AIMessage(content=str(ai_msg))
         added_tokens = extract_token_usage(ai_msg)
         thoughts = list(state.get("thoughts") or [])
-        thoughts.extend(extract_message_thoughts(ai_msg))
+        new_thoughts = extract_message_thoughts(ai_msg)
+        thoughts.extend(new_thoughts)
+        _tcs = getattr(ai_msg, "tool_calls", None) or []
+        logger.info(
+            "[iter %d] LLM respondeu em %.1fs (tokens=+%d, tool_calls=%d, pensamentos=+%d)",
+            next_iter,
+            time.monotonic() - _llm_t0,
+            added_tokens,
+            len(_tcs),
+            len(new_thoughts),
+        )
         return {
             "messages": [ai_msg],
             "iterations": next_iter,
@@ -267,6 +282,8 @@ def build_tsze_graph(
 
             seen.append(sig)
             calls_used += 1
+            _preview = args.get("sql") or args.get("table_name") or args.get("kind") or ""
+            logger.info("[iter %d] Tool #%d `%s` -> %s", state["iterations"], calls_used, name, str(_preview)[:140])
             if name in tool_map:
                 try:
                     raw_out = tool_map[name].invoke(args)

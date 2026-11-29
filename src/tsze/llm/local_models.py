@@ -10,6 +10,7 @@ o notebook 04 só mostra como funcionais as que passaram na sondagem (Fase 0).
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import time
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from tsze.llm.gemini_provider import redact_secrets
 
+logger = logging.getLogger("tsze.llm.local")
 DEFAULT_PORT = 8000
 
 
@@ -167,27 +169,54 @@ def start_local_server(
     return subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, env=merged)  # noqa: S603
 
 
+def _tail_last_line(log_path: str | Path | None) -> str:
+    if not log_path:
+        return ""
+    p = Path(log_path)
+    if not p.exists():
+        return ""
+    try:
+        raw = p.read_bytes()[-4096:].decode("utf-8", errors="ignore")
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        return redact_secrets(lines[-1])[:180] if lines else ""
+    except OSError:
+        return ""
+
+
 def wait_until_healthy(
     base_url: str = f"http://127.0.0.1:{DEFAULT_PORT}/v1",
     *,
     timeout_seconds: float = 900.0,
     poll_seconds: float = 5.0,
     process: subprocess.Popen[bytes] | None = None,
+    log_path: str | Path | None = None,
 ) -> float:
-    """Aguarda `GET /models` responder 200; retorna segundos gastos ou levanta `TimeoutError`."""
+    """Aguarda `GET /models` responder 200 logando progresso do servidor local em tempo real."""
     t0 = time.monotonic()
     url = base_url.rstrip("/") + "/models"
     last_err = ""
+    last_logged_tail = ""
     while time.monotonic() - t0 < timeout_seconds:
         if process is not None and process.poll() is not None:
+            tail = _tail_last_line(log_path)
+            hint = f" Última linha do log: {tail}" if tail else ""
             raise RuntimeError(
-                f"Servidor local encerrou (código {process.returncode}); veja o log."
+                f"Servidor local encerrou (código {process.returncode}).{hint}"
             )
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:  # noqa: S310
                 if resp.status == 200:
-                    return time.monotonic() - t0
+                    elapsed = time.monotonic() - t0
+                    logger.info("Servidor local pronto em %.1fs (%s)", elapsed, url)
+                    return elapsed
         except (urllib.error.URLError, OSError) as exc:
             last_err = redact_secrets(str(exc))
+        tail = _tail_last_line(log_path)
+        elapsed = time.monotonic() - t0
+        if tail and tail != last_logged_tail:
+            logger.info("[vLLM %.0fs] %s", elapsed, tail)
+            last_logged_tail = tail
+        elif int(elapsed) % 20 < poll_seconds:
+            logger.info("[vLLM %.0fs] Aguardando servidor responder em %s...", elapsed, url)
         time.sleep(poll_seconds)
     raise TimeoutError(f"Servidor local não ficou saudável em {timeout_seconds:.0f}s ({last_err}).")

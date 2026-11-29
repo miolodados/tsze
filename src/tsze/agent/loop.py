@@ -182,6 +182,7 @@ class TSZeAgent:
         self.executor = executor
         self.catalog = executor.catalog
         self.config = config or AgentConfig()
+        self._server_proc: Any = None
         if chat_model is not None:
             self.chat_model = chat_model
             self._provider_name = (
@@ -267,6 +268,19 @@ class TSZeAgent:
         )
 
     @traceable(name="tsze.agent.ask", run_type="chain")
+    def close(self) -> None:
+        """Encerra com segurança a conexão DuckDB e eventual servidor local iniciado pelo bootstrap."""
+        try:
+            self.executor.close()
+        except Exception:
+            pass
+        if self._server_proc is not None:
+            try:
+                self._server_proc.terminate()
+            except Exception:
+                pass
+            self._server_proc = None
+
     def pergunta(self, question: str) -> AgentAnswer:
         """Atalho em português para `ask(question)`; em notebooks, dispensa `display(...)`."""
         return self.ask(question)
