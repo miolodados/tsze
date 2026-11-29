@@ -249,14 +249,20 @@ _KNOWN_DISCOVERED_DESCRIPTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         ("Tabela massiva Bronze: aplique filtros seletivos de partição (`turn`, `uf`) e agregue antes de retornar.",),
     ),
     "fact_boletim_urna": (
-        "Um registro de Boletim de Urna oficial por seção, cargo e partido/candidato",
-        "Boletins de Urna oficiais do TSE (Bronze) com totais por seção, cargo, partido e candidato.",
-        ("Tabela Bronze volumosa: filtre sempre por `turn`, `uf` e/ou cargo/partido.",),
+        "Um registro de Boletim de Urna oficial por seção, cargo e partido/candidato (56/56 partições turn×uf completas)",
+        "FONTE CANÔNICA E COMPLETA (Bronze) para resultados nominais, totais de votos por candidato/partido, vencedor e margem em todo o Brasil (1º e 2º turnos, 27 UFs + ZZ). Use `cd_cargo_pergunta = 1` para Presidente.",
+        (
+            "Prefira SEMPRE `fact_boletim_urna` (56/56 partições) em vez de `fact_votacao_secao` para resultados nacionais ou de 2º turno.",
+            "Tabela Bronze volumosa: filtre sempre por `turn`, `cd_cargo_pergunta` e/ou `uf` antes de agregar.",
+        ),
     ),
     "fact_votacao_secao": (
-        "Uma linha de votação nominal por seção, turno e candidato",
-        "Resultados nominais oficiais por seção eleitoral (Bronze) publicados pelo TSE.",
-        ("Tabela Bronze volumosa: filtre por `turn`, `uf` e cargo antes de agregar.",),
+        "Votação nominal por seção (PARCIAL no 2º turno — apenas 35 partições turn×uf)",
+        "ATENÇÃO: contém apenas as UFs publicadas nos arquivos estaduais do 2º turno (incompleta para totais nacionais de Presidente no 2º turno). Para resultados nominais nacionais ou 2º turno, use SEMPRE `fact_boletim_urna`.",
+        (
+            "NÃO use para total nacional de Presidente ou 2º turno (faltam partições de UFs sem 2º turno estadual); use `fact_boletim_urna`.",
+            "Tabela Bronze volumosa: filtre por `turn`, `uf` e cargo antes de agregar.",
+        ),
     ),
 }
 
