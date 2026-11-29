@@ -34,14 +34,14 @@ O **TS-Zé** recebe perguntas em português sobre as **Eleições Gerais Brasile
 |   | metodológicos      |    | grãos e métricas   |    | execução SQL      |  |
 |   +--------------------+    +--------------------+    +---------+---------+  |
 |                                                                 |            |
-|                 +-----------------------------------------------+            |
-|                 |               ORQUESTRAÇÃO LANGGRAPH / LANGCHAIN / LANGSMITH              |
-|                 |  StateGraph(agent_node <-> tools_node) + `@traceable` (opt-in)            |
-|                 |   ├── ChatGoogleGenerativeAI (`gemini-flash-latest` & `gemma-4-*-it`)    |
-|                 |   └── ProviderChatModelAdapter + MockLLMProvider (testes offline CPU)    |
-+-----------------|------------------------------------------------------------+
-                  |
-                  v
+|  +--------------------------------------------------------------+            |
+|  |               ORQUESTRAÇÃO LANGGRAPH / LANGCHAIN / LANGSMITH              |
+|  |  StateGraph(agent_node <-> tools_node) + `@traceable` (opt-in)            |
+|  |   ├── ChatGoogleGenerativeAI (`gemini-flash-latest` & `gemma-4-*-it`)     |
+|  |   └── ProviderChatModelAdapter + MockLLMProvider (testes offline CPU)     |
++--|---------------------------------------------------------------------------+
+   |
+   v
 +------------------------------------------------------------------------------+
 |                            TS-Zé CORE (tsze)                                 |
 |        Python puro — 100% testável em CPU, sem Kaggle, sem LLM               |
