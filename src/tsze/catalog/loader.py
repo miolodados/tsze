@@ -332,6 +332,28 @@ def discover_catalog_tables(
                 name = f"{layer}_{name}"
             candidates.append((layer, name, rel_glob, sample_file))
 
+    # Também descobre tabelas Bronze publicadas diretamente na raiz do dataset (ex.: data/fact_boletim_urna/)
+    if "bronze" in layers:
+        reserved = {"gold", "silver", "bronze"}
+        for entry in sorted(root.iterdir(), key=lambda p: p.name):
+            if entry.name.startswith(".") or entry.name in reserved:
+                continue
+            if entry.is_file() and entry.suffix == ".parquet":
+                name = entry.stem
+                rel_glob = entry.name
+                sample_file = entry
+            elif entry.is_dir():
+                sample_file = _first_parquet_file(entry)
+                if sample_file is None:
+                    continue
+                name = entry.name
+                rel_glob = f"{entry.name}/**/*.parquet"
+            else:
+                continue
+            if name in merged_tables or rel_glob in existing_globs or name in {c[1] for c in candidates}:
+                continue
+            candidates.append(("bronze", name, rel_glob, sample_file))
+
     if not candidates:
         return catalog
 

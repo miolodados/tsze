@@ -24,7 +24,7 @@ from tsze.sql.validator import SQLValidationError
 
 
 def get_agent_tool_definitions() -> list[ToolDefinition]:
-    """Declaração canônica das 3 ferramentas autorizadas ao agente."""
+    """Declaração canônica das ferramentas autorizadas ao agente."""
     return [
         ToolDefinition(
             name="get_guidelines",
@@ -52,7 +52,8 @@ def get_agent_tool_definitions() -> list[ToolDefinition]:
             name="run_query",
             description=(
                 "Valida via AST e executa uma única consulta SELECT/WITH read-only "
-                "no DuckDB sobre as views autorizadas."
+                "no DuckDB sobre as views autorizadas. Retorna um `query_id` numérico "
+                "que pode ser referenciado depois em `make_chart`."
             ),
             parameters_schema={
                 "type": "object",
@@ -68,8 +69,9 @@ def get_agent_tool_definitions() -> list[ToolDefinition]:
         ToolDefinition(
             name="make_chart",
             description=(
-                "Gera um gráfico PNG a partir do ÚLTIMO resultado de `run_query`. "
-                "Informe apenas nomes de colunas desse resultado; nenhum código é executado."
+                "Gera um gráfico PNG a partir de um resultado de `run_query` (padrão: o último). "
+                "Passe `query_id` para plotar uma consulta anterior específica; "
+                "informe apenas nomes de colunas desse resultado; nenhum código é executado."
             ),
             parameters_schema={
                 "type": "object",
@@ -86,6 +88,13 @@ def get_agent_tool_definitions() -> list[ToolDefinition]:
                         "type": "string",
                         "description": "Coluna opcional que separa séries (exige 1 coluna em y).",
                     },
+                    "query_id": {
+                        "type": "integer",
+                        "description": (
+                            "ID numérico opcional retornado por `run_query` "
+                            "(omita para usar o resultado mais recente)."
+                        ),
+                    },
                 },
                 "required": ["kind", "x", "y"],
             },
@@ -100,6 +109,8 @@ class ToolRouter:
         self.catalog = catalog
         self.executor = executor
         self.last_query_result: QueryResult | None = None
+        self.query_results: dict[int, QueryResult] = {}
+        self._chart_signatures: set[tuple[int, str, str, tuple[str, ...], str | None]] = set()
         self.sql_attempts: list[dict[str, Any]] = []
         self.charts: list[ChartImage] = []
 
@@ -113,15 +124,64 @@ class ToolRouter:
             }
 
         if call.name == "make_chart":
+            chart_args = dict(call.arguments)
+            raw_qid = chart_args.pop("query_id", None)
+            if raw_qid is None:
+                if self.query_results:
+                    resolved_qid = max(self.query_results)
+                    target_result: QueryResult | None = self.query_results[resolved_qid]
+                else:
+                    resolved_qid = 0
+                    target_result = self.last_query_result
+            else:
+                if isinstance(raw_qid, bool) or not isinstance(raw_qid, int):
+                    return {
+                        "ok": False,
+                        "error_code": "INVALID_ARGUMENTS",
+                        "error": "`query_id` deve ser um número inteiro retornado por `run_query`.",
+                    }
+                if raw_qid not in self.query_results:
+                    return {
+                        "ok": False,
+                        "error_code": "CHART_ERROR",
+                        "error": (
+                            f"`query_id={raw_qid}` não encontrado. "
+                            f"IDs disponíveis: {sorted(self.query_results)}."
+                        ),
+                    }
+                resolved_qid = raw_qid
+                target_result = self.query_results[resolved_qid]
+
             try:
-                chart_spec = parse_chart_spec(call.arguments)
-                png = render_chart_png(self.last_query_result, chart_spec)
+                chart_spec = parse_chart_spec(chart_args)
             except ChartError as exc:
                 return {"ok": False, "error_code": "CHART_ERROR", "error": str(exc)}
+
+            sig = (resolved_qid, chart_spec.kind, chart_spec.x, chart_spec.y, chart_spec.series)
+            if resolved_qid > 0 and sig in self._chart_signatures:
+                return {
+                    "ok": False,
+                    "error_code": "CHART_ERROR",
+                    "error": (
+                        f"Já existe um gráfico '{chart_spec.kind}' com as mesmas colunas "
+                        f"(x={chart_spec.x!r}, y={list(chart_spec.y)}, series={chart_spec.series!r}) "
+                        f"gerado para query_id={resolved_qid}. "
+                        f"Para evitar gráficos duplicados com os mesmos dados, informe outro `query_id` "
+                        f"(disponíveis: {sorted(self.query_results)}) ou execute um novo `run_query` antes."
+                    ),
+                }
+
+            try:
+                png = render_chart_png(target_result, chart_spec)
+            except ChartError as exc:
+                return {"ok": False, "error_code": "CHART_ERROR", "error": str(exc)}
+            if resolved_qid > 0:
+                self._chart_signatures.add(sig)
             self.charts.append(ChartImage(png, chart_spec))
             return {
                 "ok": True,
                 "chart_id": len(self.charts),
+                "query_id": resolved_qid,
                 "kind": chart_spec.kind,
                 "x": chart_spec.x,
                 "y": list(chart_spec.y),
@@ -229,12 +289,20 @@ class ToolRouter:
                     "executed_sql": validated.sql,
                 }
 
+            query_id = len(self.query_results) + 1
+            self.query_results[query_id] = result
             self.last_query_result = result
             self.sql_attempts.append(
-                {"sql": result.executed_sql, "ok": True, "rows": result.row_count}
+                {
+                    "query_id": query_id,
+                    "sql": result.executed_sql,
+                    "ok": True,
+                    "rows": result.row_count,
+                }
             )
             return {
                 "ok": True,
+                "query_id": query_id,
                 "executed_sql": result.executed_sql,
                 "columns": list(result.columns),
                 "row_count": result.row_count,
@@ -257,7 +325,7 @@ class ToolRouter:
 
 
 def build_langchain_tools(router: ToolRouter) -> list[BaseTool]:
-    """Cria as 3 ferramentas LangChain (`@tool`) ligadas com segurança ao `ToolRouter`.
+    """Cria as ferramentas LangChain (`@tool`) ligadas com segurança ao `ToolRouter`.
 
     O que acontece internamente no LangChain:
     - O decorador `@tool` lê a assinatura tipada e a docstring de cada função para
@@ -283,7 +351,10 @@ def build_langchain_tools(router: ToolRouter) -> list[BaseTool]:
     @tool
     @traceable(name="tsze.duckdb.run_query", run_type="tool")
     def run_query(sql: str) -> str:
-        """Valida via AST SQLGlot e executa uma única consulta SELECT/WITH read-only no DuckDB."""
+        """Valida via AST SQLGlot e executa uma única consulta SELECT/WITH read-only no DuckDB.
+
+        Retorna um `query_id` numérico que pode ser passado depois para `make_chart`.
+        """
         return ToolRouter.serialize_tool_result(
             router.dispatch(ToolCall("lc_q", "run_query", {"sql": sql}))
         )
@@ -296,15 +367,19 @@ def build_langchain_tools(router: ToolRouter) -> list[BaseTool]:
         y: list[str] | str,
         title: str = "",
         series: str | None = None,
+        query_id: int | None = None,
     ) -> str:
-        """Gera gráfico (bar|barh|line|hist|scatter) do último run_query.
+        """Gera gráfico (bar|barh|line|hist|scatter|stacked_area|stacked_bar) de um run_query.
 
-        Use `y` com 1+ colunas numéricas (para barras agrupadas, passe 2+ colunas em `y` e deixe
-        `series` vazio; use `series` apenas quando houver 1 única coluna de agrupamento em `str`).
+        Passe `query_id` para escolher um resultado específico de `run_query` (padrão: o último).
+        Use `y` com 1+ colunas numéricas (para barras/áreas empilhadas ou agrupadas, passe 2+ colunas
+        em `y` e deixe `series` vazio; use `series` apenas quando houver 1 única coluna de agrupamento em `str`).
         """
         args: dict[str, Any] = {"kind": kind, "x": x, "y": y, "title": title}
         if series:
             args["series"] = series
+        if query_id is not None:
+            args["query_id"] = query_id
         payload = router.dispatch(ToolCall("lc_m", "make_chart", args))
         return ToolRouter.serialize_tool_result(payload)
 
