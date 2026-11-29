@@ -29,6 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 agent = [
+    "google-genai>=2.12.1,<3.0.0",
     "langchain>=1.0.0",
     "langchain-core>=1.5.0",
     "langchain-google-genai>=2.0.0",
@@ -36,6 +37,7 @@ agent = [
     "langsmith>=0.2.0",
 ]
 gemini = [
+    "google-genai>=2.12.1,<3.0.0",
     "langchain>=1.0.0",
     "langchain-core>=1.5.0",
     "langchain-google-genai>=2.0.0",
@@ -53,8 +55,19 @@ local = [
     "langsmith>=0.2.0",
     "matplotlib>=3.8.0",
 ]
+all = [
+    "google-genai>=2.12.1,<3.0.0",
+    "langchain>=1.0.0",
+    "langchain-core>=1.5.0",
+    "langchain-google-genai>=2.0.0",
+    "langchain-openai>=1.0.0",
+    "langgraph>=1.0.0",
+    "langsmith>=0.2.0",
+    "matplotlib>=3.8.0",
+]
 dev = [
-    "ipykernel>=6.29.0",
+    "google-genai>=2.12.1,<3.0.0",
+    "ipykernel>=6.17.1,<7.0.0",
     "langchain>=1.0.0",
     "langchain-core>=1.5.0",
     "langchain-google-genai>=2.0.0",
