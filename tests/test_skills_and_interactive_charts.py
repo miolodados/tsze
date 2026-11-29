@@ -1,0 +1,233 @@
+"""Testes do sistema de skills sob demanda, paleta BR (UFs/partidos) e gráficos interativos."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tsze.agent import AgentAnswer, AgentConfig, AnswerStatus, TSZeAgent
+from tsze.agent.prompts import build_system_prompt
+from tsze.catalog import load_default_catalog
+from tsze.execution import DuckDBExecutor
+from tsze.llm import MockLLMProvider, ToolCall
+from tsze.skills import load_default_skill_registry
+from tsze.visuals import (
+    BRAZIL_PARTIES,
+    BRAZIL_STATES,
+    infer_entity_colors,
+    render_party_badge_html,
+    render_state_flag_svg,
+)
+
+
+def test_default_skill_registry_loads_builtin_skills_and_prompt_index() -> None:
+    reg = load_default_skill_registry()
+    assert "ztd-charts" in reg.names
+    assert "brazil-electoral-visuals" in reg.names
+
+    ztd = reg.get("ztd-charts")
+    assert ztd is not None
+    assert "brazil_map" in ztd.body
+    assert "Matriz de Decisão" in ztd.body
+
+    idx = reg.to_prompt_index()
+    assert "`ztd-charts`" in idx
+    assert "`brazil-electoral-visuals`" in idx
+
+
+def test_system_prompt_flag_prefer_interactive_charts() -> None:
+    catalog = load_default_catalog()
+    reg = load_default_skill_registry()
+
+    prompt_off = build_system_prompt(catalog, skill_registry=reg, prefer_interactive_charts=False)
+    assert "PREFERÊNCIA POR GRÁFICO INTERATIVO" not in prompt_off
+    assert "SKILLS DISPONÍVEIS SOB DEMANDA" in prompt_off
+
+    prompt_on = build_system_prompt(catalog, skill_registry=reg, prefer_interactive_charts=True)
+    assert "PREFERÊNCIA POR GRÁFICO INTERATIVO" in prompt_on
+    assert "make_interactive_chart" in prompt_on
+    assert "brazil_map" in prompt_on
+
+
+def test_brazil_states_and_parties_visual_registry() -> None:
+    # 27 estados + ZZ Exterior
+    assert len(BRAZIL_STATES) == 28
+    assert {"SP", "RJ", "MG", "BA", "RS", "AM", "DF", "ZZ"} <= set(BRAZIL_STATES)
+    svg = render_state_flag_svg("SP")
+    assert svg.startswith("<svg") and "Bandeira SP" in svg
+
+    assert {"PT", "PL", "MDB", "PSD", "UNIÃO", "PSDB"} <= set(BRAZIL_PARTIES)
+    badge = render_party_badge_html("PT")
+    assert "13" in badge and "PT" in badge and "#CC0000" in badge
+
+    kind_st, colors_st = infer_entity_colors(["SP", "MG", "RJ", "BA"])
+    assert kind_st == "state" and len(colors_st) == 4
+
+    kind_pt, colors_pt = infer_entity_colors(["PT", "PL", "MDB"])
+    assert kind_pt == "party" and colors_pt["PT"] == "#CC0000" and colors_pt["PL"] == "#1D3A8A"
+
+
+def test_agent_loads_skill_and_renders_interactive_brazil_map(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall("s1", "load_skill", {"skill_name": "ztd-charts"})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "q1",
+                    "run_query",
+                    {
+                        "sql": (
+                            "SELECT uf, COUNT(*) * 1000 AS votos "
+                            "FROM gold_municipality_turn_summary "
+                            "GROUP BY uf ORDER BY votos DESC"
+                        )
+                    },
+                )
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "c1",
+                    "make_interactive_chart",
+                    {
+                        "kind": "brazil_map",
+                        "x": "uf",
+                        "y": ["votos"],
+                        "title": "Comparecimento por UF",
+                        "takeaway": "SP lidera o volume de votos computados.",
+                        "query_id": 1,
+                    },
+                )
+            ),
+            MockLLMProvider.text_response("Mapa interativo gerado com comparecimento por UF."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans: AgentAnswer = TSZeAgent(
+            catalog=catalog,
+            executor=ex,
+            provider=provider,
+            config=AgentConfig(prefer_interactive_charts=True),
+        ).ask("Mostre no mapa do Brasil o comparecimento por UF")
+
+    assert ans.status == AnswerStatus.ANSWERED
+    assert ans.loaded_skills == ("ztd-charts",)
+    assert len(ans.interactive_charts) == 1
+    ichart = ans.interactive_charts[0]
+    assert ichart.spec.kind == "brazil_map"
+    assert ichart.entity_type == "state"
+    assert "tsze-brmap-" in ichart.html
+    assert "Cores das UFs" in ichart.html
+    assert "<svg" in ichart.html
+
+    html_out = ans.to_html()
+    assert "tsze-brmap-" in html_out
+    assert "Skills carregadas sob demanda" in html_out
+    assert "ztd-charts" in html_out
+
+
+def test_interactive_chart_with_party_badges_and_duplicate_guard(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "q1",
+                    "run_query",
+                    {
+                        "sql": (
+                            "SELECT CASE WHEN turn = 1 THEN 'PT' ELSE 'PL' END AS partido, "
+                            "COUNT(*) * 1000 AS votos FROM dim_election GROUP BY 1"
+                        )
+                    },
+                )
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "c1",
+                    "make_interactive_chart",
+                    {
+                        "kind": "lollipop",
+                        "x": "partido",
+                        "y": ["votos"],
+                        "title": "Votos por Partido",
+                        "takeaway": "Comparação entre PT e PL.",
+                        "query_id": 1,
+                    },
+                )
+            ),
+            # Tentativa duplicada no mesmo query_id com título diferente deve ser bloqueada
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "c2",
+                    "make_interactive_chart",
+                    {
+                        "kind": "lollipop",
+                        "x": "partido",
+                        "y": ["votos"],
+                        "title": "Outro título duplicado",
+                        "query_id": 1,
+                    },
+                )
+            ),
+            MockLLMProvider.text_response("Gráfico interativo por partido com badges TSE."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(
+            catalog=catalog,
+            executor=ex,
+            provider=provider,
+            config=AgentConfig(prefer_interactive_charts=True),
+        ).ask("Compare votos por partido")
+
+    assert ans.status == AnswerStatus.ANSWERED
+    assert len(ans.interactive_charts) == 1
+    ichart = ans.interactive_charts[0]
+    assert ichart.entity_type == "party"
+    assert "ztd-charts" in ichart.html
+    assert "#CC0000" in ichart.html and "#1D3A8A" in ichart.html
+    assert any(
+        t.get("tool") == "make_interactive_chart" and t.get("error_code") == "CHART_ERROR"
+        for t in ans.trace
+    )
+
+
+def test_ztd_skill_documents_all_30_interactive_chart_kinds() -> None:
+    from tsze.agent.interactive_charts import INTERACTIVE_CHART_KINDS
+
+    reg = load_default_skill_registry()
+    doc = reg.get("ztd-charts")
+    assert doc is not None
+    missing = [k for k in INTERACTIVE_CHART_KINDS if f"`{k}`" not in doc.body]
+    assert missing == [], f"Tipos ausentes em ztd-charts/SKILL.md: {missing}"
+
+
+def test_donut_uses_label_value_encoding_and_case_insensitive_columns() -> None:
+    from tsze.agent.interactive_charts import InteractiveChartSpec, render_interactive_chart
+    from tsze.execution.models import QueryResult
+
+    res = QueryResult(
+        columns=("NM_VOTAVEL", "total_votos"),
+        rows=(("LULA", 64256232), ("FLAVIO BOLSONARO", 59826041)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT nm_votavel, SUM(qt_votos) AS total_votos FROM fact_boletim_urna",
+        elapsed_ms=10.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    chart = render_interactive_chart(
+        res,
+        InteractiveChartSpec(kind="donut", x="nm_votavel", y=("total_votos",), title="2º Turno"),
+        query_id=1,
+    )
+    assert '"label": "NM_VOTAVEL"' in chart.html
+    assert '"value": "total_votos"' in chart.html

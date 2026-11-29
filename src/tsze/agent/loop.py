@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -16,6 +17,7 @@ from tsze.agent.charts import (
     render_chart_png,
 )
 from tsze.agent.graph import build_tsze_graph, describe_graph_ascii
+from tsze.agent.interactive_charts import InteractiveChart
 from tsze.agent.prompts import PROMPT_VERSION, build_system_prompt
 from tsze.agent.render import render_answer_html
 from tsze.agent.tools import ToolRouter
@@ -26,6 +28,7 @@ from tsze.execution.models import QueryResult
 from tsze.guidelines.methodology import GUIDELINES_VERSION, METHODOLOGICAL_RULES
 from tsze.llm.chat_model import ProviderChatModelAdapter, extract_visible_text
 from tsze.llm.protocol import LLMProvider
+from tsze.skills.loader import SkillRegistry, load_default_skill_registry
 
 
 class AnswerStatus(StrEnum):
@@ -46,9 +49,11 @@ class AgentConfig:
     max_sql_repairs: int = 3
     max_duration_seconds: float = 900.0
     retry_budget_seconds: float = 600.0
-    max_total_tokens: int = 96_000
+    max_total_tokens: int = 250_000
     temperature: float = 0.0
     max_output_tokens: int = 4096
+    prefer_interactive_charts: bool = False
+    enable_skills: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +82,8 @@ class AgentAnswer:
     executed_sqls: tuple[str, ...] = field(default_factory=tuple)
     thoughts: tuple[str, ...] = field(default_factory=tuple)
     charts: tuple[ChartImage, ...] = field(default_factory=tuple)
+    interactive_charts: tuple[InteractiveChart, ...] = field(default_factory=tuple)
+    loaded_skills: tuple[str, ...] = field(default_factory=tuple)
 
     def plot(self, kind: str = "bar", title: str = "") -> ChartImage:
         """Gera um gráfico direto do resultado (x = 1ª coluna, y = colunas numéricas)."""
@@ -178,10 +185,16 @@ class TSZeAgent:
         *,
         chat_model: BaseChatModel | None = None,
         config: AgentConfig | None = None,
+        skill_registry: SkillRegistry | None = None,
     ) -> None:
         self.executor = executor
         self.catalog = executor.catalog
         self.config = config or AgentConfig()
+        self.skill_registry: SkillRegistry | None = (
+            skill_registry
+            if skill_registry is not None
+            else (load_default_skill_registry() if self.config.enable_skills else None)
+        )
         self._server_proc: Any = None
         if chat_model is not None:
             self.chat_model = chat_model
@@ -204,7 +217,7 @@ class TSZeAgent:
 
     def describe_graph_ascii(self) -> str:
         """Retorna o diagrama ASCII gerado diretamente do grafo LangGraph compilado."""
-        dummy_router = ToolRouter(self.catalog, self.executor)
+        dummy_router = ToolRouter(self.catalog, self.executor, skill_registry=self.skill_registry)
         graph = build_tsze_graph(
             self.chat_model,
             dummy_router,
@@ -265,6 +278,8 @@ class TSZeAgent:
             trace=tuple(trace),
             thoughts=tuple(thoughts or ()),
             charts=tuple(router.charts),
+            interactive_charts=tuple(router.interactive_charts),
+            loaded_skills=tuple(router.loaded_skills),
         )
 
     @traceable(name="tsze.agent.ask", run_type="chain")
@@ -288,7 +303,7 @@ class TSZeAgent:
     def ask(self, question: str) -> AgentAnswer:
         """Executa a pergunta em português através do grafo LangGraph com limites estritos."""
         t0 = time.monotonic()
-        router = ToolRouter(self.catalog, self.executor)
+        router = ToolRouter(self.catalog, self.executor, skill_registry=self.skill_registry)
 
         if not isinstance(question, str) or not question.strip():
             return self._build_answer(
@@ -315,9 +330,15 @@ class TSZeAgent:
             start_time=t0,
         )
 
+        system_prompt = build_system_prompt(
+            self.catalog,
+            skill_registry=self.skill_registry,
+            prefer_interactive_charts=self.config.prefer_interactive_charts,
+        )
+
         initial_state = {
             "messages": [
-                SystemMessage(content=build_system_prompt(self.catalog)),
+                SystemMessage(content=system_prompt),
                 HumanMessage(content=question.strip()),
             ],
             "iterations": 0,

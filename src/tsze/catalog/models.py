@@ -115,7 +115,11 @@ class Catalog:
             "Tabelas autorizadas (use preferencialmente a camada Gold para consultas rápidas):",
         ]
         for tbl in self.tables.values():
-            cols_preview = ", ".join(f"{c.name} ({c.dtype})" for c in tbl.columns)
+            max_cols = 12 if tbl.layer == "gold" else 8
+            shown_cols = tbl.columns[:max_cols]
+            cols_preview = ", ".join(f"{c.name} ({c.dtype})" for c in shown_cols)
+            if len(tbl.columns) > max_cols:
+                cols_preview += f", ... (+{len(tbl.columns) - max_cols} colunas; use get_catalog(table_name='{tbl.name}'))"
             pk_str = ", ".join(tbl.primary_key)
             lines.append(f"- {tbl.name} [{tbl.layer.upper()}] | grão: {tbl.grain} | PK: ({pk_str})")
             lines.append(f"  Descrição: {tbl.description}")

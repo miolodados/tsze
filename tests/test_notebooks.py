@@ -12,6 +12,7 @@ NOTEBOOKS = [
     REPO_ROOT / "notebooks" / "02_live_agent_evaluation_gemini_gemma.ipynb",
     REPO_ROOT / "notebooks" / "03_tsze_quick_demo_display.ipynb",
     REPO_ROOT / "notebooks" / "04_tsze_local_llm_tpu.ipynb",
+    REPO_ROOT / "notebooks" / "05_tsze_interactive_charts_skills_gemma4.ipynb",
     REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb",
 ]
 
@@ -57,3 +58,20 @@ def test_notebook_04_defaults_and_questions() -> None:
     assert "Quem ganhou e por qual margem as eleições presidenciais de 2026?" in nb04_raw
     assert "VOTER_VOTE_COMPUTED" in nb04_raw
     assert "iniciar_local(" in nb04_raw
+
+
+def test_notebook_05_interactive_charts_and_skills_gemma4() -> None:
+    nb05 = json.loads(
+        (REPO_ROOT / "notebooks" / "05_tsze_interactive_charts_skills_gemma4.ipynb").read_text(
+            encoding="utf-8"
+        )
+    )
+    nb05_raw = "\n".join("".join(c.get("source", [])) for c in nb05["cells"])
+    assert 'MODEL = "gemma-4-31b-it"' in nb05_raw
+    assert "prefer_interactive_charts=True" in nb05_raw
+    assert "enable_skills=True" in nb05_raw
+    assert "mapa do Brasil" in nb05_raw
+    assert "Pareto" in nb05_raw
+    assert "cascata" in nb05_raw
+    assert "mapa de calor" in nb05_raw
+    assert "radar" in nb05_raw
