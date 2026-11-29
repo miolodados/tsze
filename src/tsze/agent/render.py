@@ -1,9 +1,11 @@
-"""Renderização HTML autocontida para `AgentAnswer` (`display(agent.ask(...))`).
+"""Renderização HTML minimalista inspirada no Open WebUI para `AgentAnswer` (`tsze.pergunta(...)`).
 
-Converte conclusões em Markdown para HTML seguro (escapado contra HTML arbitrário),
-formata tabelas DuckDB e inclui seções retráteis (`<details>`) para:
-1. Pensamento interno do modelo (`thoughts`);
-2. Chamadas de ferramentas (`get_guidelines`, `get_catalog`, `run_query`) e SQL exato.
+Layout limpo de chat:
+  1. Bolha do usuário à direita;
+  2. Turno do assistente à esquerda com cabeçalho discreto (`TS-Zé`);
+  3. Bloco retrátil de raciocínio (`Pensamento`) exibido apenas quando há pensamentos capturados;
+  4. Resposta em Markdown + gráficos PNG embutidos;
+  5. Um único `<details>` discreto no rodapé para tabela DuckDB, SQL executado, ferramentas e metadados.
 """
 
 from __future__ import annotations
@@ -18,11 +20,11 @@ if TYPE_CHECKING:
 
 _INLINE_TOKEN_RE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)")
 
-_STATUS_STYLE: dict[str, tuple[str, str, str]] = {
-    "ANSWERED": ("#065f46", "#d1fae5", "#10b981"),
-    "ABSTAINED": ("#92400e", "#fef3c7", "#f59e0b"),
-    "BLOCKED": ("#991b1b", "#fee2e2", "#ef4444"),
-    "ERROR": ("#7f1d1d", "#fecaca", "#dc2626"),
+_STATUS_DOT: dict[str, tuple[str, str]] = {
+    "ANSWERED": ("#10b981", "Respondido"),
+    "ABSTAINED": ("#f59e0b", "Abstenção"),
+    "BLOCKED": ("#ef4444", "Bloqueado"),
+    "ERROR": ("#dc2626", "Erro"),
 }
 
 
@@ -37,8 +39,8 @@ def _format_inline_md(raw_text: str) -> str:
         if tok.startswith("`") and tok.endswith("`"):
             inner = html.escape(tok[1:-1])
             parts.append(
-                "<code style='background:#f1f5f9;padding:1px 5px;border-radius:4px;"
-                f"font-family:monospace;font-size:0.9em;'>{inner}</code>"
+                "<code style='background:#f3f4f6;color:#111827;padding:1px 5px;border-radius:4px;"
+                f"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.88em;'>{inner}</code>"
             )
         elif tok.startswith("**") and tok.endswith("**"):
             parts.append(f"<strong>{html.escape(tok[2:-2])}</strong>")
@@ -65,21 +67,21 @@ def _render_md_table(table_lines: list[str]) -> str:
     else:
         header, body = rows[0], rows[1:]
     th = "".join(
-        f"<th style='text-align:left;padding:6px 10px;border-bottom:2px solid #cbd5e1;"
-        f"background:#f8fafc;color:#0f172a;font-size:12px;'>{_format_inline_md(c)}</th>"
+        f"<th style='text-align:left;padding:6px 10px;border-bottom:1px solid #e5e7eb;"
+        f"color:#374151;font-size:12px;font-weight:600;'>{_format_inline_md(c)}</th>"
         for c in header
     )
     trs = []
     for r in body:
         tds = "".join(
-            f"<td style='padding:5px 10px;border-bottom:1px solid #e2e8f0;font-size:12.5px;'>"
+            f"<td style='padding:5px 10px;border-bottom:1px solid #f3f4f6;font-size:12.5px;color:#1f2937;'>"
             f"{_format_inline_md(c)}</td>"
             for c in r
         )
         trs.append(f"<tr>{tds}</tr>")
     return (
-        "<div style='overflow-x:auto;margin:8px 0;'>"
-        "<table style='border-collapse:collapse;width:100%;font-family:sans-serif;'>"
+        "<div style='overflow-x:auto;margin:10px 0;'>"
+        "<table style='border-collapse:collapse;width:100%;font-family:inherit;'>"
         f"<thead><tr>{th}</tr></thead><tbody>{''.join(trs)}</tbody></table></div>"
     )
 
@@ -90,116 +92,100 @@ def markdown_to_html(md_text: str) -> str:
     out: list[str] = []
     i = 0
     while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
+        stripped = lines[i].strip()
         if not stripped:
             i += 1
             continue
-
         if stripped.startswith("```"):
-            code_lines: list[str] = []
+            code_buf: list[str] = []
             i += 1
             while i < len(lines) and not lines[i].strip().startswith("```"):
-                code_lines.append(lines[i])
+                code_buf.append(lines[i])
                 i += 1
             i += 1
-            code_html = html.escape("\n".join(code_lines))
             out.append(
-                "<pre style='background:#0f172a;color:#e2e8f0;padding:10px 12px;"
-                f"border-radius:6px;overflow-x:auto;font-size:12px;'><code>{code_html}</code></pre>"
+                "<pre style='background:#111827;color:#f3f4f6;padding:10px 12px;border-radius:8px;"
+                "overflow-x:auto;font-size:12px;line-height:1.45;margin:8px 0;'><code>"
+                f"{html.escape(chr(10).join(code_buf))}</code></pre>"
             )
             continue
-
-        if stripped.startswith("|") and "|" in stripped[1:]:
-            tbl_lines = [line]
-            i += 1
+        if stripped.startswith("|") and i + 1 < len(lines) and "|" in lines[i + 1]:
+            tbl: list[str] = []
             while i < len(lines) and lines[i].strip().startswith("|"):
-                tbl_lines.append(lines[i])
+                tbl.append(lines[i])
                 i += 1
-            out.append(_render_md_table(tbl_lines))
+            out.append(_render_md_table(tbl))
             continue
-
         heading = re.match(r"^(#{1,4})\s+(.+)$", stripped)
         if heading:
-            lvl = min(4, len(heading.group(1)) + 1)
+            lvl = len(heading.group(1))
+            size = {1: "16px", 2: "15px", 3: "14px", 4: "13.5px"}[lvl]
             out.append(
-                f"<h{lvl} style='margin:10px 0 6px;color:#0f172a;'>"
-                f"{_format_inline_md(heading.group(2))}</h{lvl}>"
+                f"<div style='font-weight:600;font-size:{size};margin:12px 0 4px;color:#111827;'>"
+                f"{_format_inline_md(heading.group(2))}</div>"
             )
             i += 1
             continue
-
         if re.match(r"^[-*]\s+", stripped):
             items: list[str] = []
-            while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
-                item_txt = re.sub(r"^\s*[-*]\s+", "", lines[i])
-                items.append(f"<li style='margin:2px 0;'>{_format_inline_md(item_txt)}</li>")
+            while i < len(lines) and re.match(r"^[-*]\s+", lines[i].strip()):
+                item_txt = re.sub(r"^[-*]\s+", "", lines[i].strip())
+                items.append(f"<li style='margin:3px 0;'>{_format_inline_md(item_txt)}</li>")
                 i += 1
             out.append(f"<ul style='margin:6px 0 8px 18px;padding:0;'>{''.join(items)}</ul>")
             continue
-
         if re.match(r"^\d+\.\s+", stripped):
-            items_ol: list[str] = []
-            while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
-                item_txt = re.sub(r"^\s*\d+\.\s+", "", lines[i])
-                items_ol.append(f"<li style='margin:2px 0;'>{_format_inline_md(item_txt)}</li>")
+            items = []
+            while i < len(lines) and re.match(r"^\d+\.\s+", lines[i].strip()):
+                item_txt = re.sub(r"^\d+\.\s+", "", lines[i].strip())
+                items.append(f"<li style='margin:3px 0;'>{_format_inline_md(item_txt)}</li>")
                 i += 1
-            out.append(f"<ol style='margin:6px 0 8px 18px;padding:0;'>{''.join(items_ol)}</ol>")
+            out.append(f"<ol style='margin:6px 0 8px 18px;padding:0;'>{''.join(items)}</ol>")
             continue
-
-        if stripped in ("---", "***"):
-            out.append("<hr style='border:none;border-top:1px solid #e2e8f0;margin:10px 0;'>")
+        para: list[str] = []
+        while i < len(lines):
+            cur = lines[i].strip()
+            if (
+                not cur
+                or cur.startswith(("```", "|", "#"))
+                or re.match(r"^([-*]|\d+\.)\s+", cur)
+            ):
+                break
+            para.append(cur)
             i += 1
-            continue
-
-        para_lines = [stripped]
-        i += 1
-        while (
-            i < len(lines)
-            and lines[i].strip()
-            and not lines[i].strip().startswith(("#", "|", "```", "-", "*"))
-            and not re.match(r"^\d+\.\s+", lines[i].strip())
-        ):
-            para_lines.append(lines[i].strip())
-            i += 1
-        body_p = _format_inline_md(" ".join(para_lines))
-        out.append(f"<p style='margin:6px 0;line-height:1.5;'>{body_p}</p>")
-    return "\n".join(out)
+        out.append(
+            f"<p style='margin:6px 0;line-height:1.6;color:#1f2937;'>"
+            f"{_format_inline_md(' '.join(para))}</p>"
+        )
+    return "".join(out)
 
 
-def _render_result_table(answer: AgentAnswer) -> str:
+def _render_result_table(answer: AgentAnswer, max_rows: int = 20) -> str:
     res = answer.result
     if res is None or not res.columns:
         return ""
-    max_preview = 20
+    shown = res.rows[:max_rows]
     ths = "".join(
-        f"<th style='text-align:left;padding:6px 10px;border-bottom:2px solid #cbd5e1;"
-        f"background:#eff6ff;color:#1e3a8a;font-size:12px;'>{html.escape(str(c))}</th>"
+        f"<th style='text-align:left;padding:5px 8px;border-bottom:1px solid #e5e7eb;"
+        f"background:#f9fafb;color:#374151;font-size:11.5px;font-weight:600;'>{html.escape(c)}</th>"
         for c in res.columns
     )
-    trs: list[str] = []
-    for row in res.rows[:max_preview]:
+    trs = []
+    for row in shown:
         tds = "".join(
-            f"<td style='padding:5px 10px;border-bottom:1px solid #e2e8f0;font-size:12px;'>"
-            f"{html.escape('NULL' if v is None else str(v))}</td>"
+            f"<td style='padding:4px 8px;border-bottom:1px solid #f3f4f6;font-size:11.5px;color:#374151;'>"
+            f"{html.escape('' if v is None else str(v))}</td>"
             for v in row
         )
         trs.append(f"<tr>{tds}</tr>")
-    trunc_note = ""
-    if res.row_count > max_preview or res.truncated:
-        trunc_note = (
-            f"<div style='font-size:11.5px;color:#475569;margin-top:4px;'>"
-            f"Exibindo {min(len(res.rows), max_preview)} de {res.row_count} linha(s) "
-            f"(execução DuckDB em {res.elapsed_ms:.1f} ms).</div>"
-        )
+    trunc = f" · {len(shown)}/{res.row_count} linhas" if res.row_count > max_rows or res.truncated else ""
     return (
-        "<div style='margin:12px 0;'>"
-        "<div style='font-weight:600;color:#0f172a;margin-bottom:4px;font-size:13px;'>"
-        "Resultado Real no DuckDB</div>"
-        "<div style='overflow-x:auto;border:1px solid #cbd5e1;border-radius:6px;'>"
-        "<table style='border-collapse:collapse;width:100%;font-family:sans-serif;'>"
-        f"<thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table></div>"
-        f"{trunc_note}</div>"
+        "<div style='margin:10px 0 6px;'>"
+        f"<div style='font-size:11.5px;font-weight:600;color:#4b5563;margin-bottom:4px;'>"
+        f"Último resultado DuckDB ({res.elapsed_ms:.1f} ms{html.escape(trunc)})</div>"
+        "<div style='overflow-x:auto;border:1px solid #e5e7eb;border-radius:6px;background:#ffffff;'>"
+        "<table style='border-collapse:collapse;width:100%;font-family:inherit;'>"
+        f"<thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table></div></div>"
     )
 
 
@@ -215,112 +201,95 @@ def _render_charts(answer: AgentAnswer) -> str:
         alt = html.escape(chart.spec.title or f"gráfico {chart.spec.kind}")
         imgs.append(
             f"<img alt='{alt}' src='data:image/png;base64,{b64}' "
-            "style='max-width:100%;border:1px solid #e2e8f0;border-radius:6px;margin:6px 0;'>"
+            "style='display:block;max-width:100%;border:1px solid #e5e7eb;"
+            "border-radius:10px;margin:10px 0;'>"
         )
-    if not imgs:
+    return "".join(imgs)
+
+
+def _render_thoughts_section(thoughts: tuple[str, ...]) -> str:
+    if not thoughts:
         return ""
+    items = "".join(
+        f"<div style='margin:6px 0;white-space:pre-wrap;font-size:12.5px;line-height:1.5;color:#4b5563;'>"
+        f"{html.escape(t)}</div>"
+        for t in thoughts
+    )
+    label = f"Pensamento ({len(thoughts)} {'etapa' if len(thoughts) == 1 else 'etapas'})"
     return (
-        "<div style='margin:12px 0;'>"
-        "<div style='font-weight:600;color:#0f172a;margin-bottom:4px;font-size:13px;'>"
-        "Gráfico</div>" + "".join(imgs) + "</div>"
+        "<details style='margin:4px 0 10px;'>"
+        "<summary style='cursor:pointer;font-size:12.5px;font-weight:500;color:#6b7280;"
+        f"user-select:none;list-style:none;'>&#9656; {label}</summary>"
+        "<div style='margin:6px 0 0 4px;padding:6px 0 6px 12px;border-left:2px solid #e5e7eb;'>"
+        f"{items}</div></details>"
     )
 
 
-def _render_thoughts_details(thoughts: tuple[str, ...]) -> str:
-    count = len(thoughts)
-    summary_label = f"Pensamento do TS-Zé ({count} bloco(s) — clique para expandir)"
-    if thoughts:
-        blocks = "".join(
-            "<div style='margin:6px 0;padding:8px 10px;background:#ffffff;"
-            "border-left:3px solid #6366f1;border-radius:4px;font-size:12.5px;'>"
-            f"<div style='font-size:11px;color:#4f46e5;font-weight:600;'>Passo {idx}</div>"
-            f"{markdown_to_html(t)}</div>"
-            for idx, t in enumerate(thoughts, start=1)
+def _render_details_section(answer: AgentAnswer) -> str:
+    parts: list[str] = []
+    table_html = _render_result_table(answer)
+    if table_html:
+        parts.append(table_html)
+
+    if answer.executed_sqls:
+        sql_blocks: list[str] = []
+        for idx, sql in enumerate(answer.executed_sqls, start=1):
+            sql_blocks.append(
+                f"<div style='margin:6px 0;'>"
+                f"<div style='font-size:11px;font-weight:600;color:#6b7280;'>SQL #{idx}</div>"
+                "<pre style='margin:3px 0 0;background:#111827;color:#e5e7eb;padding:8px 10px;"
+                "border-radius:6px;overflow-x:auto;font-size:11.5px;line-height:1.4;'>"
+                f"<code>{html.escape(sql)}</code></pre></div>"
+            )
+        parts.append("".join(sql_blocks))
+
+    if answer.trace:
+        steps: list[str] = []
+        for idx, entry in enumerate(answer.trace, start=1):
+            tool_name = str(entry.get("tool") or entry.get("repeated_tool_call") or "evento")
+            ok_flag = entry.get("ok")
+            status_txt = "OK" if ok_flag is True else (str(entry.get("error_code") or "ERRO") if ok_flag is False else "INFO")
+            extra = []
+            if entry.get("row_count") is not None:
+                extra.append(f"{entry['row_count']} linhas")
+            if entry.get("elapsed_ms") is not None:
+                extra.append(f"{entry['elapsed_ms']} ms")
+            meta_str = f" ({', '.join(extra)})" if extra else ""
+            steps.append(
+                f"<li style='margin:2px 0;font-size:11.5px;color:#4b5563;'>"
+                f"<code>{html.escape(tool_name)}</code> · {html.escape(status_txt)}{html.escape(meta_str)}</li>"
+            )
+        parts.append(
+            "<div style='margin:8px 0 4px;font-size:11.5px;font-weight:600;color:#4b5563;'>"
+            f"Ferramentas ({answer.tool_calls_used})</div>"
+            f"<ol style='margin:2px 0 6px 18px;padding:0;'>{''.join(steps)}</ol>"
         )
-    else:
-        blocks = (
-            "<p style='margin:6px 0;font-size:12px;color:#475569;'>"
-            "O modelo respondeu diretamente via chamadas de ferramenta sem expor blocos "
-            "internos de <code>thinking</code> nesta rodada.</p>"
-        )
-    return (
-        "<details style='margin:10px 0;border:1px solid #c7d2fe;background:#eef2ff;"
-        "border-radius:6px;padding:8px 12px;'>"
-        f"<summary style='cursor:pointer;font-weight:600;color:#312e81;font-size:13px;'>"
-        f"{html.escape(summary_label)}</summary>"
-        f"<div style='margin-top:8px;'>{blocks}</div></details>"
+
+    lims_html = "".join(
+        f"<li style='margin:2px 0;'>{html.escape(item)}</li>" for item in answer.limitations
+    )
+    parts.append(
+        "<div style='margin-top:8px;padding-top:8px;border-top:1px solid #f3f4f6;"
+        "font-size:11px;color:#6b7280;line-height:1.45;'>"
+        f"<div><strong>Fonte:</strong> <code>{html.escape(answer.dataset_handle)}</code> "
+        f"(v{html.escape(answer.dataset_version)}) · {html.escape(answer.granularity)}</div>"
+        f"<ul style='margin:4px 0 0 16px;padding:0;'>{lims_html}</ul></div>"
     )
 
-
-def _render_tools_details(answer: AgentAnswer) -> str:
-    trace_items: list[dict[str, Any]] = [dict(t) for t in answer.trace]
-    sqls = list(answer.executed_sqls) or ([answer.executed_sql] if answer.executed_sql else [])
-    summary_label = (
-        f"Chamadas de Ferramentas ({answer.tool_calls_used}) & SQL Executado ({len(sqls)}) "
-        "— clique para expandir"
-    )
-    rows_html: list[str] = []
-    for idx, step in enumerate(trace_items, start=1):
-        tool_name = str(step.get("tool") or step.get("llm_error") or "evento")
-        if "transient_retry" in step:
-            badge_bg, badge_fg, badge_txt = "#fef3c7", "#92400e", "RETRY"
-        elif step.get("ok") is True:
-            badge_bg, badge_fg, badge_txt = "#d1fae5", "#065f46", "OK"
-        elif step.get("ok") is False or step.get("llm_error"):
-            badge_bg = "#fee2e2"
-            badge_fg = "#991b1b"
-            badge_txt = str(step.get("error_code") or "ERR")
-        else:
-            badge_bg, badge_fg, badge_txt = "#e2e8f0", "#334155", "INFO"
-
-        meta_bits: list[str] = [f"iter {step.get('iteration', '?')}"]
-        if step.get("row_count") is not None:
-            meta_bits.append(f"{step['row_count']} linha(s)")
-        if step.get("elapsed_ms") is not None:
-            meta_bits.append(f"{step['elapsed_ms']} ms")
-        preview = str(step.get("args_preview") or step.get("message") or "").strip()
-        preview_html = (
-            "<pre style='margin:6px 0 0;background:#0f172a;color:#e2e8f0;padding:8px;"
-            f"border-radius:4px;overflow-x:auto;font-size:11.5px;'><code>{html.escape(preview)}"
-            "</code></pre>"
-            if preview
-            else ""
-        )
-        rows_html.append(
-            "<div style='margin:6px 0;padding:8px 10px;background:#ffffff;"
-            "border:1px solid #cbd5e1;border-radius:4px;'>"
-            f"<div style='font-size:12.5px;'><strong>#{idx} {html.escape(tool_name)}</strong> "
-            f"<span style='background:{badge_bg};color:{badge_fg};padding:1px 6px;"
-            f"border-radius:999px;font-size:11px;font-weight:600;'>{html.escape(badge_txt)}</span>"
-            f" <span style='color:#64748b;font-size:11.5px;'>({html.escape(', '.join(meta_bits))})"
-            f"</span></div>{preview_html}</div>"
-        )
-
-    sql_section = ""
-    if sqls:
-        sql_blocks = "".join(
-            "<div style='margin:6px 0;'>"
-            f"<div style='font-size:11.5px;font-weight:600;color:#334155;'>SQL Executado #{i}</div>"
-            "<pre style='margin:4px 0 0;background:#0f172a;color:#38bdf8;padding:8px 10px;"
-            f"border-radius:4px;overflow-x:auto;font-size:11.5px;'><code>{html.escape(s)}</code></pre>"
-            "</div>"
-            for i, s in enumerate(sqls, start=1)
-        )
-        sql_section = f"<div style='margin-top:8px;'>{sql_blocks}</div>"
-
-    body = "".join(rows_html) + sql_section
-    if not body:
-        body = (
-            "<p style='margin:6px 0;font-size:12px;color:#475569;'>"
-            "Nenhuma ferramenta externa foi invocada.</p>"
-        )
+    summary_bits = [
+        f"{len(answer.executed_sqls)} SQL",
+        f"{answer.tool_calls_used} ferramentas",
+        f"{answer.elapsed_ms:.0f} ms",
+    ]
+    if answer.total_tokens:
+        summary_bits.append(f"{answer.total_tokens} tokens")
+    summary_text = " · ".join(summary_bits)
 
     return (
-        "<details style='margin:10px 0;border:1px solid #cbd5e1;background:#f8fafc;"
-        "border-radius:6px;padding:8px 12px;'>"
-        f"<summary style='cursor:pointer;font-weight:600;color:#0f172a;font-size:13px;'>"
-        f"{html.escape(summary_label)}</summary>"
-        f"<div style='margin-top:8px;'>{body}</div></details>"
+        "<details style='margin-top:10px;border-top:1px solid #f3f4f6;padding-top:8px;'>"
+        "<summary style='cursor:pointer;font-size:12px;color:#6b7280;user-select:none;"
+        f"list-style:none;'>&#9656; Detalhes técnicos · {html.escape(summary_text)}</summary>"
+        f"<div style='margin-top:8px;'>{''.join(parts)}</div></details>"
     )
 
 
@@ -330,39 +299,36 @@ def render_answer_html(
     show_thoughts: bool = True,
     show_tool_calls: bool = True,
 ) -> str:
-    """Renderiza `AgentAnswer` em HTML rico e seguro para `IPython.display.display()`."""
-    fg, bg, border = _STATUS_STYLE.get(
-        answer.status.value, ("#1e293b", "#f1f5f9", "#64748b")
-    )
-    thoughts_html = _render_thoughts_details(answer.thoughts) if show_thoughts else ""
-    tools_html = _render_tools_details(answer) if show_tool_calls else ""
-    table_html = _render_result_table(answer)
+    """Renderiza `AgentAnswer` em um bloco de chat minimalista inspirado no Open WebUI."""
+    dot_color, status_label = _STATUS_DOT.get(answer.status.value, ("#6b7280", answer.status.value))
+    thoughts_html = _render_thoughts_section(answer.thoughts) if show_thoughts else ""
     conclusion_html = markdown_to_html(answer.conclusion)
-    lims_html = "".join(f"<li>{html.escape(lim)}</li>" for lim in answer.limitations)
+    charts_html = _render_charts(answer)
+    details_html = _render_details_section(answer) if show_tool_calls else ""
 
     return (
-        f"<div style='font-family:system-ui,-apple-system,sans-serif;color:#1e293b;"
-        f"background:#ffffff;border:1px solid #cbd5e1;border-left:5px solid {border};"
-        "border-radius:8px;padding:14px 18px;margin:8px 0;'>"
-        "<div style='display:flex;flex-wrap:wrap;justify-content:space-between;"
-        "align-items:center;gap:8px;margin-bottom:10px;'>"
-        f"<span style='background:{bg};color:{fg};padding:3px 10px;border-radius:999px;"
-        f"font-weight:700;font-size:12px;'>TS-Zé · {html.escape(answer.status.value)}</span>"
-        f"<span style='font-size:12px;color:#475569;'>"
-        f"modelo: <code>{html.escape(answer.model_name)}</code> · "
-        f"{answer.iterations_used} iterações · {answer.tool_calls_used} ferramentas · "
-        f"{answer.elapsed_ms:.0f} ms · {answer.total_tokens} tokens</span></div>"
-        "<div style='background:#f8fafc;border-radius:6px;padding:8px 12px;"
-        "margin-bottom:10px;font-size:13.5px;'>"
-        f"<strong>Pergunta:</strong> {html.escape(answer.question)}</div>"
-        f"<div style='font-size:13.5px;'>{conclusion_html}</div>"
-        f"{table_html}{_render_charts(answer)}{thoughts_html}{tools_html}"
-        "<div style='margin-top:12px;padding-top:8px;border-top:1px solid #e2e8f0;"
-        "font-size:11.5px;color:#475569;'>"
-        f"<div><strong>Dataset:</strong> <code>{html.escape(answer.dataset_handle)}</code> "
-        f"(v{html.escape(answer.dataset_version)}, esquema {html.escape(answer.schema_version)}) · "
-        f"<strong>Granularidade:</strong> {html.escape(answer.granularity)}</div>"
-        f"<div><strong>Metodologia:</strong> {html.escape(answer.methodology)}</div>"
-        f"<ul style='margin:4px 0 0 18px;padding:0;'>{lims_html}</ul>"
+        "<div style='max-width:820px;font-family:-apple-system,BlinkMacSystemFont,system-ui,Roboto,sans-serif;"
+        "color:#111827;background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;"
+        "padding:16px 20px;margin:10px 0;'>"
+        # User bubble (right-aligned, Open WebUI style)
+        "<div style='display:flex;justify-content:flex-end;margin-bottom:14px;'>"
+        "<div style='max-width:82%;background:#f3f4f6;color:#111827;padding:9px 14px;"
+        "border-radius:18px 18px 4px 18px;font-size:13.5px;line-height:1.45;'>"
+        f"{html.escape(answer.question)}</div></div>"
+        # Assistant header
+        "<div style='display:flex;align-items:center;gap:8px;margin-bottom:6px;'>"
+        "<span style='display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;"
+        "border-radius:999px;background:#111827;color:#ffffff;font-size:11px;font-weight:700;'>TZ</span>"
+        "<span style='font-weight:600;font-size:13.5px;color:#111827;'>TS-Zé</span>"
+        f"<span style='width:7px;height:7px;border-radius:999px;background:{dot_color};display:inline-block;' "
+        f"title='{html.escape(status_label)}'></span>"
+        f"<span style='font-size:11.5px;color:#6b7280;'>{html.escape(answer.model_name)}</span>"
+        "</div>"
+        # Assistant body
+        "<div style='padding-left:32px;'>"
+        f"{thoughts_html}"
+        f"<div style='font-size:14px;'>{conclusion_html}</div>"
+        f"{charts_html}"
+        f"{details_html}"
         "</div></div>"
     )

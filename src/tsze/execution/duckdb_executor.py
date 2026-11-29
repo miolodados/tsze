@@ -11,6 +11,7 @@ from typing import Any
 
 import duckdb
 
+from tsze.catalog.loader import discover_catalog_tables
 from tsze.catalog.models import Catalog
 from tsze.execution.models import ExecutionError, ExecutionLimits, QueryResult
 from tsze.sql.policy import SQLPolicy
@@ -59,6 +60,7 @@ class DuckDBExecutor:
         limits: ExecutionLimits | None = None,
         validator: SQLValidator | None = None,
         require_all_tables: bool = False,
+        discover_all_tables: bool = True,
     ) -> None:
         self.dataset_root = Path(dataset_root).resolve()
         if not self.dataset_root.exists() or not self.dataset_root.is_dir():
@@ -66,10 +68,14 @@ class DuckDBExecutor:
                 "DATASET_ROOT_NOT_FOUND",
                 f"Diretório raiz do dataset não existe: {self.dataset_root}",
             )
-        self.catalog = catalog
+        self.catalog = (
+            discover_catalog_tables(self.dataset_root, catalog)
+            if discover_all_tables
+            else catalog
+        )
         self.limits = limits or ExecutionLimits()
         self.validator = validator or SQLValidator(
-            SQLPolicy.from_catalog(catalog, max_rows=self.limits.max_rows)
+            SQLPolicy.from_catalog(self.catalog, max_rows=self.limits.max_rows)
         )
         self._registered_views: list[str] = []
         self._conn = self._initialize_connection(require_all_tables=require_all_tables)
@@ -99,7 +105,7 @@ class DuckDBExecutor:
                 abs_glob = (self.dataset_root / table.parquet_glob).as_posix().replace("'", "''")
                 safe_name = table.name.replace('"', '""')
                 view_sql = (
-                    f"CREATE TEMP VIEW \"{safe_name}\" AS SELECT * FROM read_parquet('{abs_glob}')"
+                    f"CREATE TEMP VIEW \"{safe_name}\" AS SELECT * FROM read_parquet('{abs_glob}', hive_partitioning=true)"
                 )
                 conn.execute(view_sql)
                 self._registered_views.append(table.name)

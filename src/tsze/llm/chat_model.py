@@ -46,7 +46,12 @@ from tsze.llm.protocol import (
     ToolDefinition,
 )
 
-_THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+_THINK_RE = re.compile(
+    r"<(?:think|thought)>(.*?)</(?:think|thought)>"
+    r"|<\|thought\|>(.*?)<\|thought\|>"
+    r"|<unused94>thought(.*?)<unused95>",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 def extract_visible_text(content: Any) -> str:
@@ -57,37 +62,87 @@ def extract_visible_text(content: Any) -> str:
         chunks: list[str] = []
         for item in content:
             if isinstance(item, str):
-                if item.strip():
-                    chunks.append(item)
+                cleaned = _THINK_RE.sub("", item).strip()
+                if cleaned:
+                    chunks.append(cleaned)
             elif isinstance(item, dict):
-                if item.get("thought") is True or item.get("type") == "thinking":
+                if item.get("thought") is True or item.get("type") in ("thinking", "reasoning"):
                     continue
                 text_val = item.get("text")
-                if isinstance(text_val, str) and text_val.strip():
-                    chunks.append(text_val)
+                if isinstance(text_val, str):
+                    cleaned = _THINK_RE.sub("", text_val).strip()
+                    if cleaned:
+                        chunks.append(cleaned)
         return "\n".join(chunks).strip()
     return str(content).strip() if content is not None else ""
 
 
 def extract_thoughts(content: Any) -> list[str]:
-    """Extrai blocos de raciocínio interno (`thought=True` / `thinking`) de `AIMessage.content`."""
+    """Extrai blocos de raciocínio interno de `AIMessage.content` (Gemini, Gemma 4, vLLM, Qwen)."""
     thoughts: list[str] = []
     if isinstance(content, str):
-        for block in _THINK_RE.findall(content):
+        for match in _THINK_RE.findall(content):
+            block = next((g for g in match if g), "") if isinstance(match, tuple) else match
             if block.strip():
                 thoughts.append(redact_secrets(block.strip()))
         return thoughts
     if isinstance(content, list):
         for item in content:
+            if isinstance(item, str):
+                thoughts.extend(extract_thoughts(item))
+                continue
             if not isinstance(item, dict):
                 continue
-            is_thought = item.get("thought") is True or item.get("type") == "thinking"
+            is_thought = item.get("thought") is True or item.get("type") in ("thinking", "reasoning")
             if not is_thought:
                 continue
-            raw_txt = item.get("thinking") or item.get("text")
+            raw_txt = item.get("thinking") or item.get("reasoning") or item.get("text")
             if isinstance(raw_txt, str) and raw_txt.strip():
                 thoughts.append(redact_secrets(raw_txt.strip()))
     return thoughts
+
+
+def extract_message_thoughts(ai_message: AIMessage) -> list[str]:
+    """Extrai pensamentos de qualquer campo de `AIMessage` (cloud Gemini ou local vLLM/llama.cpp)."""
+    found: list[str] = []
+
+    def _add(raw: Any) -> None:
+        if isinstance(raw, str) and raw.strip():
+            cleaned = redact_secrets(raw.strip())
+            if cleaned not in found:
+                found.append(cleaned)
+
+    for block in extract_thoughts(getattr(ai_message, "content", None)):
+        _add(block)
+
+    for mapping in (
+        getattr(ai_message, "additional_kwargs", None),
+        getattr(ai_message, "response_metadata", None),
+    ):
+        if not isinstance(mapping, dict):
+            continue
+        for key in ("reasoning_content", "reasoning", "thought"):
+            val = mapping.get(key)
+            if isinstance(val, str):
+                _add(val)
+            elif isinstance(val, list):
+                for item in val:
+                    if isinstance(item, str):
+                        _add(item)
+                    elif isinstance(item, dict):
+                        _add(item.get("text") or item.get("reasoning") or item.get("thinking"))
+
+    # LangChain >= 1.0 standard `content_blocks`
+    try:
+        blocks = getattr(ai_message, "content_blocks", None)
+        if isinstance(blocks, list):
+            for blk in blocks:
+                if isinstance(blk, dict) and blk.get("type") in ("reasoning", "thinking"):
+                    _add(blk.get("reasoning") or blk.get("thinking") or blk.get("text"))
+    except Exception:
+        pass
+
+    return found
 
 
 def extract_token_usage(ai_message: AIMessage) -> int:
@@ -129,6 +184,9 @@ def create_chat_model(
     if chosen == "local":
         from langchain_openai import ChatOpenAI
 
+        local_extra: dict[str, Any] = {}
+        if include_thoughts:
+            local_extra["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
         return ChatOpenAI(
             model=model,
             base_url=base_url or os.getenv("TSZE_LOCAL_BASE_URL") or "http://127.0.0.1:8000/v1",
@@ -137,6 +195,7 @@ def create_chat_model(
             max_tokens=max_output_tokens,  # type: ignore[call-arg]
             timeout=timeout,
             max_retries=max_retries,
+            **local_extra,
         )
     if chosen != "gemini":
         raise ValueError(f"provider inválido: {chosen!r} (use 'gemini' ou 'local').")

@@ -106,6 +106,7 @@ __all__ = [
     "get_methodological_guidelines",
     "langsmith_status",
     "load_catalog",
+    "discover_catalog_tables",
     "load_default_catalog",
     "load_default_benchmark_cases",
     "render_answer_html",

@@ -233,3 +233,150 @@ def load_catalog(path: Path) -> Catalog:
 def load_default_catalog() -> Catalog:
     """Carrega o catálogo oficial canônico das Eleições 2026 embutido no pacote `tsze`."""
     return load_catalog(DEFAULT_CATALOG_PATH)
+
+
+_KNOWN_DISCOVERED_DESCRIPTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "fact_urna_event": (
+        "Um evento individual de log da urna eletrônica por turno e UF (~4,95 bilhões de linhas)",
+        "Eventos semânticos individuais extraídos dos logs das urnas (ex.: VOTER_VOTE_COMPUTED, VOTER_ENABLED, BIOMETRIC_READ_ATTEMPT) com timestamp exato para análises intradia.",
+        (
+            "Tabela massiva (~13,4 GB): filtre sempre `turn`, `uf` e/ou `event_code`, exclua `clock_drift` quando disponível e nunca faça SELECT *.",
+        ),
+    ),
+    "fact_urna_logs": (
+        "Uma linha bruta de log da urna eletrônica (~7,98 bilhões de linhas)",
+        "Logs brutos (Bronze) das urnas eletrônicas com PII redigida (<ID_REDACTED>). Prefira `fact_urna_event` (Silver) ou tabelas Gold sempre que possível.",
+        ("Tabela massiva Bronze: aplique filtros seletivos de partição (`turn`, `uf`) e agregue antes de retornar.",),
+    ),
+    "fact_boletim_urna": (
+        "Um registro de Boletim de Urna oficial por seção, cargo e partido/candidato",
+        "Boletins de Urna oficiais do TSE (Bronze) com totais por seção, cargo, partido e candidato.",
+        ("Tabela Bronze volumosa: filtre sempre por `turn`, `uf` e/ou cargo/partido.",),
+    ),
+    "fact_votacao_secao": (
+        "Uma linha de votação nominal por seção, turno e candidato",
+        "Resultados nominais oficiais por seção eleitoral (Bronze) publicados pelo TSE.",
+        ("Tabela Bronze volumosa: filtre por `turn`, `uf` e cargo antes de agregar.",),
+    ),
+}
+
+
+def discover_catalog_tables(
+    dataset_root: Path,
+    catalog: Catalog,
+    *,
+    layers: tuple[str, ...] = ("gold", "silver", "bronze"),
+) -> Catalog:
+    """Descobre dinamicamente todas as tabelas Parquet em `gold/`, `silver/` e `bronze/`.
+
+    Mantém integralmente as tabelas curadas já presentes em `catalog` e adiciona
+    automaticamente quaisquer outros arquivos `.parquet` ou diretórios particionados
+    (Hive) encontrados no disco, inspecionando apenas os metadados Parquet via DuckDB
+    (`DESCRIBE`, sub-100ms sem ler os dados).
+    """
+    import duckdb
+
+    root = Path(dataset_root).resolve()
+    if not root.exists() or not root.is_dir():
+        return catalog
+
+    merged_tables: dict[str, TableSpec] = dict(catalog.tables)
+    existing_globs = {t.parquet_glob for t in merged_tables.values()}
+    candidates: list[tuple[str, str, str]] = []  # (layer, name, relative_glob)
+
+    for layer in layers:
+        layer_dir = root / layer
+        if not layer_dir.exists() or not layer_dir.is_dir():
+            continue
+        for entry in sorted(layer_dir.iterdir(), key=lambda p: p.name):
+            if entry.name.startswith("."):
+                continue
+            if entry.is_file() and entry.suffix == ".parquet":
+                name = entry.stem
+                rel_glob = f"{layer}/{entry.name}"
+            elif entry.is_dir():
+                if not any(p.is_file() for p in entry.rglob("*.parquet")):
+                    continue
+                name = entry.name
+                rel_glob = f"{layer}/{entry.name}/**/*.parquet"
+            else:
+                continue
+
+            if name in merged_tables or rel_glob in existing_globs:
+                continue
+            # Evita colisões entre camadas diferentes preservando o nome da camada
+            if name in {c[1] for c in candidates}:
+                name = f"{layer}_{name}"
+            candidates.append((layer, name, rel_glob))
+
+    if not candidates:
+        return catalog
+
+    con = duckdb.connect(":memory:")
+    try:
+        for layer, name, rel_glob in candidates:
+            abs_glob = (root / rel_glob).as_posix().replace("'", "''")
+            try:
+                rows = con.execute(
+                    f"DESCRIBE SELECT * FROM read_parquet('{abs_glob}', hive_partitioning=true)"
+                ).fetchall()
+            except Exception:
+                continue
+            if not rows:
+                continue
+
+            cols = tuple(
+                ColumnSpec(
+                    name=str(r[0]),
+                    dtype=str(r[1]),
+                    description=f"Coluna `{r[0]}` ({r[1]}) descoberta na camada {layer}.",
+                    nullable=(str(r[2]).upper() != "NO") if len(r) > 2 else True,
+                    is_key=str(r[0]) in ("election_year", "turn", "uf"),
+                )
+                for r in rows
+            )
+            pk_guess = tuple(c.name for c in cols if c.is_key) or (cols[0].name,)
+            meta = _KNOWN_DISCOVERED_DESCRIPTIONS.get(name)
+            if meta is not None:
+                grain, desc, lims = meta
+            else:
+                grain = f"Tabela da camada {layer} descoberta automaticamente ({rel_glob})"
+                desc = (
+                    f"Tabela `{name}` da camada `{layer}` do lakehouse TSE 2026. "
+                    "Use `get_catalog(table_name=...)` para inspecionar colunas exatas antes de consultar."
+                )
+                lims = (
+                    f"Tabela descoberta dinamicamente em `{rel_glob}`; aplique filtros de partição (`turn`, `uf`) para consultas rápidas.",
+                )
+
+            merged_tables[name] = TableSpec(
+                name=name,
+                layer=layer,
+                parquet_glob=rel_glob,
+                grain=grain,
+                primary_key=pk_guess,
+                description=desc,
+                columns=cols,
+                governance=SourceGovernance(
+                    source_family=f"TSE / Miolo Dados ({layer}/{name})",
+                    origin_url="https://dadosabertos.tse.jus.br",
+                    redistribution_allowed=True,
+                    attribution="Tribunal Superior Eleitoral (TSE) / Miolo Dados (tse-eleicoes-dados)",
+                ),
+                limitations=lims,
+            )
+    finally:
+        con.close()
+
+    return Catalog(
+        dataset_handle=catalog.dataset_handle,
+        dataset_version=catalog.dataset_version,
+        schema_version=catalog.schema_version,
+        election_year=catalog.election_year,
+        license_name=catalog.license_name,
+        source_repository=catalog.source_repository,
+        tables=merged_tables,
+        metrics=catalog.metrics,
+        relations=catalog.relations,
+        methodological_notes=catalog.methodological_notes,
+    )

@@ -32,7 +32,10 @@ def test_notebooks_valid_compile_ptbr_and_secret_free() -> None:
         code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
         assert len(code_cells) >= 3
         for idx, cell in enumerate(code_cells):
-            compile("".join(cell.get("source", [])), f"{nb_path.name}#cell{idx}", "exec")
+            cell_src = "".join(cell.get("source", []))
+            compile(cell_src, f"{nb_path.name}#cell{idx}", "exec")
+            assert "tse = TSZeAgent" not in cell_src, f"Use `tsze = TSZeAgent` em {nb_path.name}"
+            assert "display(tse.ask" not in cell_src, f"Use `tsze.pergunta(...)` sem display() em {nb_path.name}"
 
     mvp_path = REPO_ROOT / "notebooks" / "tsze_mvp_kaggle.ipynb"
     mvp_nb = json.loads(mvp_path.read_text(encoding="utf-8"))

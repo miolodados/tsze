@@ -4,6 +4,7 @@ from tsze.catalog.loader import (
     DEFAULT_CATALOG_PATH,
     CatalogValidationError,
     load_catalog,
+    discover_catalog_tables,
     load_default_catalog,
     parse_catalog_dict,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "SourceGovernance",
     "TableSpec",
     "load_catalog",
+    "discover_catalog_tables",
     "load_default_catalog",
     "parse_catalog_dict",
 ]

@@ -48,7 +48,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from tsze.agent.tools import ToolRouter, build_langchain_tools
-from tsze.llm.chat_model import extract_thoughts, extract_token_usage
+from tsze.llm.chat_model import extract_message_thoughts, extract_token_usage
 from tsze.llm.gemini_provider import redact_secrets
 from tsze.llm.protocol import LLMError
 
@@ -216,10 +216,7 @@ def build_tsze_graph(
             ai_msg = AIMessage(content=str(ai_msg))
         added_tokens = extract_token_usage(ai_msg)
         thoughts = list(state.get("thoughts") or [])
-        thoughts.extend(extract_thoughts(ai_msg.content))
-        reasoning_kw = getattr(ai_msg, "additional_kwargs", {}).get("reasoning_content")
-        if isinstance(reasoning_kw, str) and reasoning_kw.strip():
-            thoughts.append(redact_secrets(reasoning_kw.strip()))
+        thoughts.extend(extract_message_thoughts(ai_msg))
         return {
             "messages": [ai_msg],
             "iterations": next_iter,

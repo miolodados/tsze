@@ -294,8 +294,8 @@ def test_agent_answer_html_and_repr_html_render_collapsed_sections(
         )
     html_out = ans._repr_html_()
     assert "<details" in html_out
-    assert "Pensamento do TS-Zé" in html_out
-    assert "Chamadas de Ferramentas (1) &amp; SQL Executado (1)" in html_out
+    assert "Detalhes técnicos" in html_out
+    assert "1 SQL" in html_out
     assert "run_query" in html_out
     assert "<script>" not in html_out
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
