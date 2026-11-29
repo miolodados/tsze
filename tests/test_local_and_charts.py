@@ -8,6 +8,7 @@ import pytest
 
 from tsze.agent import AgentAnswer, AnswerStatus, ChartError, ChartSpec, TSZeAgent
 from tsze.agent.charts import (
+    MAX_CATEGORIES,
     auto_chart_spec,
     parse_chart_spec,
     render_chart_png,
@@ -67,7 +68,7 @@ def test_chart_spec_validation_rejects_bad_input() -> None:
         validate_chart_spec(res, ChartSpec("bar", "uf", ("coluna_inexistente",)))
     with pytest.raises(ChartError):
         validate_chart_spec(None, ChartSpec("bar", "uf", ("pct",)))
-    many = _result(("c", "v"), tuple((f"c{i}", float(i)) for i in range(70)))
+    many = _result(("c", "v"), tuple((f"c{i}", float(i)) for i in range(MAX_CATEGORIES + 10)))
     with pytest.raises(ChartError):
         render_chart_png(many, ChartSpec("bar", "c", ("v",)))
     assert parse_chart_spec({"kind": "bar", "x": "uf", "y": "a, b"}).y == ("a", "b")
@@ -184,3 +185,66 @@ def test_tool_schema_validation_error_returns_tool_message_and_self_repairs(
     assert ans.status == AnswerStatus.ANSWERED
     assert len(ans.charts) == 1
     assert any(t.get("error_code") == "INVALID_ARGUMENTS" for t in ans.trace)
+
+
+def test_chart_png_stacked_kinds_and_preserves_global_matplotlib_backend() -> None:
+    import matplotlib
+
+    before_backend = matplotlib.get_backend()
+    res = _result(
+        ("slot", "sp", "mg", "rj"),
+        (("08:00", 100.0, 50.0, 30.0), ("08:15", 140.0, 70.0, 45.0), ("08:30", 160.0, 80.0, 50.0)),
+    )
+    for kind in ("stacked_area", "stacked_bar"):
+        png = render_chart_png(res, ChartSpec(kind, "slot", ("sp", "mg", "rj"), f"t-{kind}"))
+        assert png.startswith(PNG_MAGIC)
+    assert matplotlib.get_backend() == before_backend
+
+
+def test_agent_make_chart_retry_after_new_query_is_not_blocked_as_loop(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall("m0", "make_chart", {"kind": "line", "x": "turn", "y": ["n"]})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "q1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            # Mesma chamada `make_chart` com os mesmos argumentos, mas após `run_query` atualizar o resultado
+            MockLLMProvider.tool_call_response(
+                ToolCall("m1", "make_chart", {"kind": "line", "x": "turn", "y": ["n"]})
+            ),
+            MockLLMProvider.text_response("Gráfico gerado após corrigir a consulta."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask("Gráfico por turno")
+    assert ans.status == AnswerStatus.ANSWERED
+    assert len(ans.charts) == 1 and ans.charts[0].png.startswith(PNG_MAGIC)
+
+
+def test_agent_make_chart_repeated_without_new_query_still_aborts(
+    mini_dataset_root: Path,
+) -> None:
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall("m0", "make_chart", {"kind": "line", "x": "turn", "y": ["n"]})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall("m1", "make_chart", {"kind": "line", "x": "turn", "y": ["n"]})
+            ),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask("Gráfico por turno")
+    assert ans.status == AnswerStatus.ABSTAINED
+    assert any(t.get("repeated_tool_call") == "make_chart" for t in ans.trace)
