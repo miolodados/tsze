@@ -252,7 +252,8 @@ def build_tsze_graph(
                     "stop_reason": "Limite máximo de chamadas de ferramentas atingido; abstenção.",
                 }
 
-            sig = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+            sig_name = f"{name}@{len(router.sql_attempts)}" if name == "make_chart" else name
+            sig = f"{sig_name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
             if sig in seen:
                 trace.append({"iteration": state["iterations"], "repeated_tool_call": name})
                 return {

@@ -15,9 +15,9 @@ from typing import Any
 
 from tsze.execution.models import QueryResult
 
-CHART_KINDS: tuple[str, ...] = ("bar", "barh", "line", "hist", "scatter")
-MAX_CATEGORIES = 60
-MAX_POINTS = 500
+CHART_KINDS: tuple[str, ...] = ("bar", "barh", "line", "hist", "scatter", "stacked_area", "stacked_bar")
+MAX_CATEGORIES = 100
+MAX_POINTS = 3000
 
 
 class ChartError(ValueError):
@@ -98,19 +98,19 @@ def validate_chart_spec(result: QueryResult | None, spec: ChartSpec) -> QueryRes
 
 
 def render_chart_png(result: QueryResult | None, spec: ChartSpec) -> bytes:
-    """Renderiza o gráfico em PNG (matplotlib `Agg`)."""
+    """Renderiza o gráfico em PNG usando `FigureCanvasAgg` sem alterar o backend global."""
     res = validate_chart_spec(result, spec)
     try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
     except ImportError as exc:  # pragma: no cover - depende do ambiente
         raise ChartError("matplotlib ausente; instale `tsze[viz]`.") from exc
 
     idx = {name: i for i, name in enumerate(res.columns)}
     rows = res.rows[:MAX_POINTS]
-    fig, ax = plt.subplots(figsize=(8, 4.2), dpi=110)
+    fig = Figure(figsize=(8.6, 4.4), dpi=110)
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
     try:
         if spec.kind == "hist":
             col = spec.y[0] if spec.y else spec.x
@@ -163,30 +163,44 @@ def render_chart_png(result: QueryResult | None, spec: ChartSpec) -> bytes:
                     for yc in spec.y
                 ]
             n = len(groups)
-            width = 0.8 / n
+            width = 0.8 / max(n, 1)
             positions = list(range(len(cats)))
-            for gi, (label, vals) in enumerate(groups):
-                offs = [p + (gi - (n - 1) / 2) * width for p in positions]
-                if spec.kind == "line":
-                    ax.plot(positions, vals, marker="o", label=label)
-                elif spec.kind == "barh":
-                    ax.barh(offs, vals, height=width, label=label)
-                else:
-                    ax.bar(offs, vals, width=width, label=label)
+            if spec.kind == "stacked_area":
+                ax.stackplot(
+                    positions,
+                    *[vals for _, vals in groups],
+                    labels=[label for label, _ in groups],
+                    alpha=0.9,
+                )
+            elif spec.kind == "stacked_bar":
+                bottoms = [0.0] * len(cats)
+                for label, vals in groups:
+                    ax.bar(positions, vals, width=0.82, bottom=bottoms, label=label)
+                    bottoms = [b + v for b, v in zip(bottoms, vals, strict=True)]
+            else:
+                for gi, (label, vals) in enumerate(groups):
+                    offs = [p + (gi - (n - 1) / 2) * width for p in positions]
+                    if spec.kind == "line":
+                        ax.plot(positions, vals, marker="o", markersize=3.5 if len(cats) > 20 else 5.0, label=label)
+                    elif spec.kind == "barh":
+                        ax.barh(offs, vals, height=width, label=label)
+                    else:
+                        ax.bar(offs, vals, width=width, label=label)
             if spec.kind == "barh":
                 ax.set_yticks(positions)
                 ax.set_yticklabels(cats)
                 ax.set_xlabel(", ".join(spec.y))
             else:
                 rot = len(cats) > 6
-                ax.set_xticks(positions)
+                step = max(1, len(cats) // 24) if len(cats) > 24 else 1
+                ax.set_xticks(positions[::step])
                 ax.set_xticklabels(
-                    cats, rotation=45 if rot else 0, ha="right" if rot else "center"
+                    cats[::step], rotation=45 if rot else 0, ha="right" if rot else "center"
                 )
                 ax.set_xlabel(spec.x)
                 ax.set_ylabel(", ".join(spec.y))
             if n > 1:
-                ax.legend(fontsize=8)
+                ax.legend(fontsize=8, ncol=min(4, max(1, (n + 5) // 6)))
         if spec.title:
             ax.set_title(spec.title)
         ax.grid(alpha=0.25)
@@ -195,7 +209,7 @@ def render_chart_png(result: QueryResult | None, spec: ChartSpec) -> bytes:
         fig.savefig(buf, format="png")
         return buf.getvalue()
     finally:
-        plt.close(fig)
+        fig.clear()
 
 
 def auto_chart_spec(result: QueryResult, kind: str = "bar", title: str = "") -> ChartSpec:
