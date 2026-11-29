@@ -49,7 +49,7 @@ class AgentConfig:
     max_sql_repairs: int = 3
     max_duration_seconds: float = 900.0
     retry_budget_seconds: float = 600.0
-    max_total_tokens: int = 96_000
+    max_total_tokens: int = 250_000
     temperature: float = 0.0
     max_output_tokens: int = 4096
     prefer_interactive_charts: bool = False

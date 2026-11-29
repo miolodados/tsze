@@ -206,3 +206,28 @@ def test_ztd_skill_documents_all_30_interactive_chart_kinds() -> None:
     assert doc is not None
     missing = [k for k in INTERACTIVE_CHART_KINDS if f"`{k}`" not in doc.body]
     assert missing == [], f"Tipos ausentes em ztd-charts/SKILL.md: {missing}"
+
+
+def test_donut_uses_label_value_encoding_and_case_insensitive_columns() -> None:
+    from tsze.agent.interactive_charts import InteractiveChartSpec, render_interactive_chart
+    from tsze.execution.models import QueryResult
+
+    res = QueryResult(
+        columns=("NM_VOTAVEL", "total_votos"),
+        rows=(("LULA", 64256232), ("FLAVIO BOLSONARO", 59826041)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT nm_votavel, SUM(qt_votos) AS total_votos FROM fact_boletim_urna",
+        elapsed_ms=10.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    chart = render_interactive_chart(
+        res,
+        InteractiveChartSpec(kind="donut", x="nm_votavel", y=("total_votos",), title="2º Turno"),
+        query_id=1,
+    )
+    assert '"label": "NM_VOTAVEL"' in chart.html
+    assert '"value": "total_votos"' in chart.html

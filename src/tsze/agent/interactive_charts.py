@@ -181,19 +181,40 @@ def parse_interactive_chart_spec(raw: dict[str, Any]) -> InteractiveChartSpec:
     )
 
 
+def _resolve_col(col: str, col_map: dict[str, str]) -> str | None:
+    return col_map.get(col.lower())
+
+
 def validate_interactive_chart_spec(
     result: QueryResult | None, spec: InteractiveChartSpec
-) -> list[dict[str, Any]]:
-    """Valida as colunas de `spec` contra o `QueryResult` e retorna as linhas prontas."""
+) -> tuple[list[dict[str, Any]], InteractiveChartSpec]:
+    """Valida e normaliza (case-insensitive) as colunas de `spec` contra `QueryResult`."""
     if result is None or not result.rows:
         raise ChartError("Nenhum resultado SQL disponível. Execute `run_query` antes.")
-    cols = set(result.columns)
-    needed = [spec.x, *spec.y]
+    col_map = {c.lower(): c for c in result.columns}
+    missing: list[str] = []
+
+    rx = _resolve_col(spec.x, col_map)
+    if rx is None:
+        missing.append(spec.x)
+    ry_list: list[str] = []
+    for yc in spec.y:
+        ry = _resolve_col(yc, col_map)
+        if ry is None:
+            missing.append(yc)
+        else:
+            ry_list.append(ry)
+    rseries = None
     if spec.series:
-        needed.append(spec.series)
+        rseries = _resolve_col(spec.series, col_map)
+        if rseries is None:
+            missing.append(spec.series)
+    rfacet = None
     if spec.facet_by:
-        needed.append(spec.facet_by)
-    missing = [c for c in needed if c not in cols]
+        rfacet = _resolve_col(spec.facet_by, col_map)
+        if rfacet is None:
+            missing.append(spec.facet_by)
+
     if missing:
         raise ChartError(
             f"Coluna(s) ausente(s) no resultado: {missing}. Disponíveis: {list(result.columns)}."
@@ -201,7 +222,19 @@ def validate_interactive_chart_spec(
     rows = result.to_dicts()[:MAX_INTERACTIVE_ROWS]
     if not rows:
         raise ChartError("Resultado vazio; não há dados para plotar.")
-    return rows
+    resolved_spec = InteractiveChartSpec(
+        kind=spec.kind,
+        x=rx or spec.x,
+        y=tuple(ry_list),
+        title=spec.title,
+        subtitle=spec.subtitle,
+        takeaway=spec.takeaway,
+        series=rseries,
+        facet_by=rfacet,
+        highlight=spec.highlight,
+        stack=spec.stack,
+    )
+    return rows, resolved_spec
 
 
 def _hex_lerp(c_low: str, c_high: str, t: float) -> str:
@@ -535,12 +568,56 @@ def _render_ztd_chart_html(
     color_col = spec.series or spec.x
     entity_type, entity_colors = infer_entity_colors(row.get(color_col) for row in rows)
 
-    encoding: dict[str, Any] = {
-        "x": spec.x,
-        "y": spec.y[0] if len(spec.y) == 1 else list(spec.y),
-    }
-    if spec.series:
-        encoding["series"] = spec.series
+    y0 = spec.y[0]
+    y1 = spec.y[1] if len(spec.y) > 1 else None
+    k = spec.kind
+    if k in ("donut", "waffle", "segmented", "lollipop", "pareto", "funnel", "radialBar"):
+        encoding: dict[str, Any] = {"label": spec.x, "value": y0}
+    elif k == "barRace":
+        encoding = {"label": spec.x, "value": y0, "frame": spec.series or spec.x}
+    elif k == "dumbbell":
+        encoding = {"label": spec.x, "start": y0, "end": y1 or y0}
+    elif k == "slope":
+        encoding = {"label": spec.x, "x": spec.series or spec.x, "value": y0}
+    elif k == "waterfall":
+        encoding = {"label": spec.x, "value": y0}
+        if spec.series:
+            encoding["type"] = spec.series
+    elif k in ("treemap", "sunburst"):
+        encoding = {"group": spec.series or spec.x, "label": spec.x, "value": y0}
+    elif k == "sankey":
+        encoding = {"source": spec.x, "target": spec.series or spec.x, "value": y0}
+    elif k == "heatmap":
+        encoding = {"x": spec.x, "y": spec.series or spec.x, "value": y0}
+    elif k == "scatter":
+        encoding = {"x": spec.x, "y": y0}
+        if spec.series:
+            encoding["label"] = spec.series
+    elif k == "bubble":
+        encoding = {"x": spec.x, "y": y0, "size": y1 or y0}
+        if spec.series:
+            encoding["label"] = spec.series
+    elif k == "histogram":
+        encoding = {"value": y0}
+    elif k in ("box", "ridgeline"):
+        encoding = {"group": spec.x, "value": y0}
+    elif k == "radar":
+        encoding = {"axis": spec.x, "value": y0}
+        if spec.series:
+            encoding["series"] = spec.series
+    elif k in ("gauge", "bullet"):
+        encoding = {"value": y0}
+        if y1:
+            encoding["target"] = y1
+    elif k == "sparkTable":
+        encoding = {"label": spec.series or spec.x, "x": spec.x, "value": y0}
+    else:
+        encoding = {
+            "x": spec.x,
+            "y": y0 if len(spec.y) == 1 else list(spec.y),
+        }
+        if spec.series:
+            encoding["series"] = spec.series
 
     options: dict[str, Any] = {"format": "compact"}
     if spec.highlight:
@@ -609,9 +686,9 @@ def render_interactive_chart(
     query_id: int,
 ) -> InteractiveChart:
     """Valida os dados e renderiza o gráfico interativo (`brazil_map` ou `ztd-charts`)."""
-    rows = validate_interactive_chart_spec(result, spec)
-    if spec.kind == "brazil_map":
-        rendered = _render_brazil_map_html(rows, spec)
-        return InteractiveChart(spec=spec, html=rendered, query_id=query_id, entity_type="state")
-    rendered, entity_type = _render_ztd_chart_html(rows, spec)
-    return InteractiveChart(spec=spec, html=rendered, query_id=query_id, entity_type=entity_type)
+    rows, resolved_spec = validate_interactive_chart_spec(result, spec)
+    if resolved_spec.kind == "brazil_map":
+        rendered = _render_brazil_map_html(rows, resolved_spec)
+        return InteractiveChart(spec=resolved_spec, html=rendered, query_id=query_id, entity_type="state")
+    rendered, entity_type = _render_ztd_chart_html(rows, resolved_spec)
+    return InteractiveChart(spec=resolved_spec, html=rendered, query_id=query_id, entity_type=entity_type)
