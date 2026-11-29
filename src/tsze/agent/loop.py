@@ -179,8 +179,8 @@ class TSZeAgent:
         chat_model: BaseChatModel | None = None,
         config: AgentConfig | None = None,
     ) -> None:
-        self.catalog = catalog
         self.executor = executor
+        self.catalog = executor.catalog
         self.config = config or AgentConfig()
         if chat_model is not None:
             self.chat_model = chat_model
@@ -267,6 +267,10 @@ class TSZeAgent:
         )
 
     @traceable(name="tsze.agent.ask", run_type="chain")
+    def pergunta(self, question: str) -> AgentAnswer:
+        """Atalho em português para `ask(question)`; em notebooks, dispensa `display(...)`."""
+        return self.ask(question)
+
     def ask(self, question: str) -> AgentAnswer:
         """Executa a pergunta em português através do grafo LangGraph com limites estritos."""
         t0 = time.monotonic()
