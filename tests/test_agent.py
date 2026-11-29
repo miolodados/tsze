@@ -243,7 +243,14 @@ def test_langchain_tools_and_langsmith_status_defaults(
     with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
         router = ToolRouter(catalog, ex)
         lc_tools = {t.name: t for t in build_langchain_tools(router)}
-        assert set(lc_tools) == {"get_guidelines", "get_catalog", "run_query", "make_chart"}
+        assert set(lc_tools) == {
+            "get_guidelines",
+            "get_catalog",
+            "load_skill",
+            "run_query",
+            "make_chart",
+            "make_interactive_chart",
+        }
         cat_out = lc_tools["get_catalog"].invoke({})
         assert "gold_section_turn_summary" in cat_out
         blocked_out = lc_tools["run_query"].invoke({"sql": "DROP TABLE dim_election"})

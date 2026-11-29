@@ -77,6 +77,8 @@ packages = ["src/tsze"]
 [tool.hatch.build.targets.wheel.force-include]
 "src/tsze/catalog/tse_2026.yml" = "tsze/catalog/tse_2026.yml"
 "src/tsze/benchmark/cases.yml" = "tsze/benchmark/cases.yml"
+"src/tsze/skills/builtin/ztd-charts/SKILL.md" = "tsze/skills/builtin/ztd-charts/SKILL.md"
+"src/tsze/skills/builtin/brazil-electoral-visuals/SKILL.md" = "tsze/skills/builtin/brazil-electoral-visuals/SKILL.md"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

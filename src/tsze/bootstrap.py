@@ -65,7 +65,12 @@ def _resolve_dataset_root(dataset_root: str | Path | None) -> Path:
         return found
     fallback = Path("/content/tse-data")
     logger.info("Dataset não encontrado localmente; baixando Gold+dims para %s...", fallback)
-    stage_kaggle_subset("daniellmattos/tse-eleicoes-dados-v2", fallback, load_default_catalog(), include_silver_facts=False)
+    stage_kaggle_subset(
+        "daniellmattos/tse-eleicoes-dados-v2",
+        fallback,
+        load_default_catalog(),
+        include_silver_facts=False,
+    )
     return fallback
 
 
@@ -78,6 +83,8 @@ def start_local_agent(
     port: int = DEFAULT_PORT,
     include_thoughts: bool = True,
     discover_all_tables: bool = True,
+    prefer_interactive_charts: bool = False,
+    enable_skills: bool = True,
     verbose: bool = True,
     log_path: str | Path = "/content/vllm_tsze.log",
     memory_limit: str = "24GB",
@@ -93,6 +100,8 @@ def start_local_agent(
     """Configura logs, DuckDB multi-camada, servidor vLLM local (ou Gemini) e retorna `TSZeAgent`.
 
     Ideal para notebooks Colab/Kaggle: substitui ~100 linhas de boilerplate por uma única chamada.
+    Defina `prefer_interactive_charts=True` para ativar a diretriz de prosa enxuta acompanhada
+    de gráficos interativos (`ztd-charts` + mapa do Brasil `brazil_map`) via skills sob demanda.
     Use `tsze.close()` ao finalizar para encerrar DuckDB e o processo do servidor local.
     """
     if verbose:
@@ -110,7 +119,12 @@ def start_local_agent(
             resolved_backend = "tpu-vllm"
         else:
             resolved_backend = "cpu-llamacpp"
-    logger.info("Backend resolvido: %s | Modelo: %s", resolved_backend, model)
+    logger.info(
+        "Backend resolvido: %s | Modelo: %s | prefer_interactive_charts=%s",
+        resolved_backend,
+        model,
+        prefer_interactive_charts,
+    )
 
     root = _resolve_dataset_root(dataset_root)
     catalog = load_default_catalog()
@@ -192,6 +206,8 @@ def start_local_agent(
             max_sql_repairs=max_sql_repairs,
             max_duration_seconds=max_duration_seconds,
             retry_budget_seconds=1200.0,
+            prefer_interactive_charts=prefer_interactive_charts,
+            enable_skills=enable_skills,
         ),
     )
     agent._server_proc = server_proc

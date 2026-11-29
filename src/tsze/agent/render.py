@@ -4,8 +4,8 @@ Layout limpo de chat:
   1. Bolha do usuário à direita;
   2. Turno do assistente à esquerda com cabeçalho discreto (`TS-Zé`);
   3. Bloco retrátil de raciocínio (`Pensamento`) exibido apenas quando há pensamentos capturados;
-  4. Resposta em Markdown + gráficos PNG embutidos;
-  5. Um único `<details>` discreto no rodapé para tabela DuckDB, SQL executado, ferramentas e metadados.
+  4. Resposta em Markdown + gráficos interativos (`ztd-charts`/`brazil_map`) e/ou PNGs embutidos;
+  5. Um único `<details>` discreto no rodapé para tabela DuckDB, SQL executado, skills, ferramentas e metadados.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import base64
 import html
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from tsze.agent.loop import AgentAnswer
@@ -190,21 +190,23 @@ def _render_result_table(answer: AgentAnswer, max_rows: int = 20) -> str:
 
 
 def _render_charts(answer: AgentAnswer) -> str:
-    if not answer.charts:
-        return ""
-    max_bytes = 600_000
-    imgs: list[str] = []
-    for chart in answer.charts:
-        if len(chart.png) > max_bytes:
-            continue
-        b64 = base64.b64encode(chart.png).decode("ascii")
-        alt = html.escape(chart.spec.title or f"gráfico {chart.spec.kind}")
-        imgs.append(
-            f"<img alt='{alt}' src='data:image/png;base64,{b64}' "
-            "style='display:block;max-width:100%;border:1px solid #e5e7eb;"
-            "border-radius:10px;margin:10px 0;'>"
-        )
-    return "".join(imgs)
+    parts: list[str] = []
+    if getattr(answer, "interactive_charts", None):
+        for ichart in answer.interactive_charts:
+            parts.append(ichart.html)
+    if answer.charts:
+        max_bytes = 600_000
+        for chart in answer.charts:
+            if len(chart.png) > max_bytes:
+                continue
+            b64 = base64.b64encode(chart.png).decode("ascii")
+            alt = html.escape(chart.spec.title or f"gráfico {chart.spec.kind}")
+            parts.append(
+                f"<img alt='{alt}' src='data:image/png;base64,{b64}' "
+                "style='display:block;max-width:100%;border:1px solid #e5e7eb;"
+                "border-radius:10px;margin:10px 0;'>"
+            )
+    return "".join(parts)
 
 
 def _render_thoughts_section(thoughts: tuple[str, ...]) -> str:
@@ -231,6 +233,17 @@ def _render_details_section(answer: AgentAnswer) -> str:
     if table_html:
         parts.append(table_html)
 
+    if getattr(answer, "loaded_skills", None):
+        pills = " ".join(
+            f"<code style='background:#eef2ff;color:#3730a3;padding:2px 6px;border-radius:999px;"
+            f"font-size:11px;'>{html.escape(sk)}</code>"
+            for sk in answer.loaded_skills
+        )
+        parts.append(
+            f"<div style='margin:6px 0;font-size:11.5px;color:#4b5563;'>"
+            f"<strong>Skills carregadas sob demanda:</strong> {pills}</div>"
+        )
+
     if answer.executed_sqls:
         sql_blocks: list[str] = []
         for idx, sql in enumerate(answer.executed_sqls, start=1):
@@ -245,7 +258,7 @@ def _render_details_section(answer: AgentAnswer) -> str:
 
     if answer.trace:
         steps: list[str] = []
-        for idx, entry in enumerate(answer.trace, start=1):
+        for entry in answer.trace:
             tool_name = str(entry.get("tool") or entry.get("repeated_tool_call") or "evento")
             ok_flag = entry.get("ok")
             status_txt = "OK" if ok_flag is True else (str(entry.get("error_code") or "ERRO") if ok_flag is False else "INFO")
@@ -281,6 +294,8 @@ def _render_details_section(answer: AgentAnswer) -> str:
         f"{answer.tool_calls_used} ferramentas",
         f"{answer.elapsed_ms:.0f} ms",
     ]
+    if getattr(answer, "loaded_skills", None):
+        summary_bits.append(f"{len(answer.loaded_skills)} skill(s)")
     if answer.total_tokens:
         summary_bits.append(f"{answer.total_tokens} tokens")
     summary_text = " · ".join(summary_bits)
@@ -307,7 +322,7 @@ def render_answer_html(
     details_html = _render_details_section(answer) if show_tool_calls else ""
 
     return (
-        "<div style='max-width:820px;font-family:-apple-system,BlinkMacSystemFont,system-ui,Roboto,sans-serif;"
+        "<div style='max-width:860px;font-family:-apple-system,BlinkMacSystemFont,system-ui,Roboto,sans-serif;"
         "color:#111827;background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;"
         "padding:16px 20px;margin:10px 0;'>"
         # User bubble (right-aligned, Open WebUI style)
