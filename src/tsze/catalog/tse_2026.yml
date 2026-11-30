@@ -11,6 +11,7 @@ methodological_notes:
   - "Nenhum dado identifica eleitores ou votos individuais (Zero PII; números de 5+ dígitos em logs foram mascarados como <ID_REDACTED>)."
   - "Habilitações manuais, alertas de inatividade (45s), teclas indevidas e trocas de urna são eventos operacionais/técnicos e não comprovam irregularidade ou fraude."
   - "Seções com clock drift da BIOS (ex.: timestamp 1970) possuem has_clock_drift=TRUE e observed_duration_sec=NULL para evitar médias distorcidas."
+  - "Agregação de taxas: nunca faça AVG(taxa_pct) entre UFs ou municípios de tamanhos diferentes; use sempre razão ponderada SUM(numerador)*100.0/NULLIF(SUM(denominador),0). Para taxa de reconhecimento biométrico agregada, pondere `biometric_recognition_rate_pct` por `qt_comparecimento` (não divida `biometric_recognized_events` por `biometric_attempt_events`, pois tentativas incluem repetições por eleitor)."
 
 tables:
   - name: "gold_section_turn_summary"
@@ -104,7 +105,7 @@ tables:
       - {name: "turnout_rate_pct", dtype: "DOUBLE", description: "Taxa oficial de comparecimento municipal (%).", nullable: true}
       - {name: "voter_cycles", dtype: "BIGINT", description: "Total de ciclos de voto computados nos logs do município.", nullable: false}
       - {name: "total_events", dtype: "BIGINT", description: "Total de eventos Silver registrados no município.", nullable: false}
-      - {name: "biometric_attempt_events", dtype: "BIGINT", description: "Total de tentativas biométricas registradas nos logs.", nullable: false}
+      - {name: "biometric_attempt_events", dtype: "BIGINT", description: "Total bruto de tentativas biométricas nos logs (inclui múltiplas tentativas repetidas por eleitor — NÃO use como denominador da taxa de reconhecimento; use `biometric_recognition_rate_pct` ponderada por `qt_comparecimento`).", nullable: false}
       - {name: "biometric_recognized_events", dtype: "BIGINT", description: "Total de reconhecimentos biométricos positivos.", nullable: false}
       - {name: "manual_enable_events", dtype: "BIGINT", description: "Total de habilitações manuais pelo mesário.", nullable: false}
       - {name: "inactivity_timeout_events", dtype: "BIGINT", description: "Total de eventos de inatividade de 45s.", nullable: false}

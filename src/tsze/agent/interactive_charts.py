@@ -64,7 +64,7 @@ ZTD_CHART_KINDS: tuple[str, ...] = (
 )
 
 INTERACTIVE_CHART_KINDS: tuple[str, ...] = ("brazil_map", *ZTD_CHART_KINDS)
-MAX_INTERACTIVE_ROWS = 4000
+MAX_INTERACTIVE_ROWS = 6000
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +154,12 @@ def parse_interactive_chart_spec(raw: dict[str, Any]) -> InteractiveChartSpec:
     if isinstance(raw_y, str):
         y_list = [p.strip() for p in raw_y.split(",") if p.strip()]
     elif isinstance(raw_y, list):
-        y_list = [str(p).strip() for p in raw_y if str(p).strip()]
+        y_list = [
+            part.strip()
+            for item in raw_y
+            for part in str(item).split(",")
+            if part.strip()
+        ]
     else:
         y_list = []
     if not y_list:
@@ -588,7 +593,8 @@ def _render_ztd_chart_html(
     elif k == "sankey":
         encoding = {"source": spec.x, "target": spec.series or spec.x, "value": y0}
     elif k == "heatmap":
-        if spec.series:
+        same_axis = bool(spec.series and spec.series.lower() == spec.x.lower())
+        if spec.series and not same_axis:
             encoding = {"x": spec.x, "y": spec.series, "value": y0}
         elif len(spec.y) >= 2:
             rows = [
@@ -599,23 +605,32 @@ def _render_ztd_chart_html(
             encoding = {"x": "_col", "y": "_row", "value": "_val"}
         else:
             raise ChartError(
-                "heatmap exige `series` (para formato longo) ou 2+ colunas numéricas em `y` "
-                "(para matriz larga), evitando uma diagonal vazia."
+                "heatmap exige `series` distinta de `x` (formato longo) ou 2+ colunas numéricas em `y` "
+                "(matriz larga), evitando uma diagonal vazia."
             )
     elif k == "scatter":
         encoding = {"x": spec.x, "y": y0}
-        if spec.series:
-            encoding["label"] = spec.series
+        lbl = spec.series
+        if not lbl and rows:
+            used = {spec.x, *spec.y}
+            lbl = next((c for c, v in rows[0].items() if c not in used and isinstance(v, str)), None)
+        if lbl:
+            encoding["label"] = lbl
     elif k == "bubble":
         encoding = {"x": spec.x, "y": y0, "size": y1 or y0}
-        if spec.series:
-            encoding["label"] = spec.series
+        lbl = spec.series
+        if not lbl and rows:
+            used = {spec.x, *spec.y}
+            lbl = next((c for c, v in rows[0].items() if c not in used and isinstance(v, str)), None)
+        if lbl:
+            encoding["label"] = lbl
     elif k == "histogram":
         encoding = {"value": y0}
     elif k in ("box", "ridgeline"):
         encoding = {"group": spec.x, "value": y0}
     elif k == "radar":
-        if not spec.series and len(spec.y) >= 2:
+        same_axis = bool(spec.series and spec.series.lower() == spec.x.lower())
+        if (not spec.series or same_axis) and len(spec.y) >= 2:
             rows = [
                 {"_axis": yc, "_series": r.get(spec.x), "_val": r.get(yc)}
                 for r in rows
@@ -647,7 +662,7 @@ def _render_ztd_chart_html(
         options["stack"] = spec.stack
     elif spec.kind == "area" and (spec.series or len(spec.y) > 1):
         options["stack"] = "stacked"
-    if entity_colors:
+    if entity_colors and entity_type == "party":
         options["colors"] = list(entity_colors.values())
 
     ztd_spec: dict[str, Any] = {

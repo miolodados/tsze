@@ -86,9 +86,15 @@ def _render_md_table(table_lines: list[str]) -> str:
     )
 
 
+_STRAY_CHART_PLACEHOLDER_RE = re.compile(
+    r"\{\s*(?:interactive_)?chart_id\s*:\s*\d+\s*\}", re.IGNORECASE
+)
+
+
 def markdown_to_html(md_text: str) -> str:
     """Converte Markdown simples para HTML seguro e legível em notebooks."""
-    lines = (md_text or "").splitlines()
+    cleaned_md = _STRAY_CHART_PLACEHOLDER_RE.sub("", md_text or "")
+    lines = cleaned_md.splitlines()
     out: list[str] = []
     i = 0
     while i < len(lines):
