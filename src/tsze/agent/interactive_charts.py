@@ -586,8 +586,15 @@ def _render_ztd_chart_html(
         encoding = {"label": spec.x, "x": spec.series or spec.x, "value": y0}
     elif k == "waterfall":
         encoding = {"label": spec.x, "value": y0}
-        if spec.series:
-            encoding["type"] = spec.series
+        wf_type = spec.series
+        if not wf_type and rows:
+            for cand in ("tipo", "type", "step_type", "etapa_tipo"):
+                hit = next((c for c in rows[0] if c.lower() == cand), None)
+                if hit is not None:
+                    wf_type = hit
+                    break
+        if wf_type:
+            encoding["type"] = wf_type
     elif k in ("treemap", "sunburst"):
         encoding = {"group": spec.series or spec.x, "label": spec.x, "value": y0}
     elif k == "sankey":
@@ -631,11 +638,25 @@ def _render_ztd_chart_html(
     elif k == "radar":
         same_axis = bool(spec.series and spec.series.lower() == spec.x.lower())
         if (not spec.series or same_axis) and len(spec.y) >= 2:
-            rows = [
-                {"_axis": yc, "_series": r.get(spec.x), "_val": r.get(yc)}
-                for r in rows
-                for yc in spec.y
-            ]
+            # Se as colunas tiverem escalas muito diferentes (razão > 10x), normaliza cada eixo para 0-100
+            col_max: dict[str, float] = {}
+            for yc in spec.y:
+                vals_c = [abs(v) for r in rows if (v := _to_float(r.get(yc))) is not None]
+                col_max[yc] = max(vals_c) if vals_c else 0.0
+            pos_maxes = [m for m in col_max.values() if m > 0]
+            normalize_radar = bool(pos_maxes and (max(pos_maxes) / min(pos_maxes) > 10.0))
+            melted_rad: list[dict[str, Any]] = []
+            for r in rows:
+                for yc in spec.y:
+                    raw_v = _to_float(r.get(yc))
+                    if normalize_radar and raw_v is not None and col_max[yc] > 0:
+                        val_out: Any = round((raw_v / col_max[yc]) * 100.0, 1)
+                        axis_lbl = f"{yc} (idx 0-100)"
+                    else:
+                        val_out = r.get(yc)
+                        axis_lbl = yc
+                    melted_rad.append({"_axis": axis_lbl, "_series": r.get(spec.x), "_val": val_out})
+            rows = melted_rad
             encoding = {"axis": "_axis", "value": "_val", "series": "_series"}
         else:
             encoding = {"axis": spec.x, "value": y0}

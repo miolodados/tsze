@@ -359,3 +359,80 @@ def test_audit_fixes_comma_y_radar_same_series_bubble_label_and_stray_placeholde
     # 5. Stray {interactive_chart_id: 1} stripped from rendered Markdown
     rendered_md = markdown_to_html("Veja abaixo:\n\n{interactive_chart_id: 1}\n\nPronto.")
     assert "interactive_chart_id" not in rendered_md
+
+
+def test_repeated_load_skill_does_not_abort_and_waterfall_radar_latex_fixes(
+    mini_dataset_root: Path,
+) -> None:
+    from tsze.agent.interactive_charts import InteractiveChartSpec, render_interactive_chart
+    from tsze.agent.render import markdown_to_html
+    from tsze.execution.models import QueryResult
+
+    # 1. Repeated load_skill returns cached_hint instead of ABSTAINED
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall("s1", "load_skill", {"skill_name": "ztd-charts"})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall("s2", "load_skill", {"skill_name": "ztd-charts"})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "q1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            MockLLMProvider.text_response("Resposta concluída mesmo após load_skill repetido."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask("Teste")
+    assert ans.status == AnswerStatus.ANSWERED
+
+    # 2. Waterfall auto-detects `tipo` column even if `series` omitted
+    res_wf = QueryResult(
+        columns=("etapa", "valor", "tipo"),
+        rows=(("Aptos", 158743025, "start"), ("Abstenções", -30507782, "delta"), ("Comparecimento", 128235243, "total")),
+        row_count=3,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    wf = render_interactive_chart(
+        res_wf,
+        InteractiveChartSpec(kind="waterfall", x="etapa", y=("valor",)),
+        query_id=1,
+    )
+    assert '"type": "tipo"' in wf.html
+
+    # 3. Radar auto-normalizes when axis scales differ by >10x (e.g. 345 vs 2.4)
+    res_rad = QueryResult(
+        columns=("regiao", "invalid_per_1k", "inactivity_per_1k"),
+        rows=(("Norte", 345.0, 4.49), ("Sul", 180.0, 2.39)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    rad = render_interactive_chart(
+        res_rad,
+        InteractiveChartSpec(kind="radar", x="regiao", y=("invalid_per_1k", "inactivity_per_1k")),
+        query_id=1,
+    )
+    assert "(idx 0-100)" in rad.html and "100.0" in rad.html
+
+    # 4. Inline LaTeX number wrappers stripped in render.py
+    html_clean = markdown_to_html("Seções normais ($499.159$ seções | $124,07$ milhões | $51,79%$).")
+    assert "$499.159$" not in html_clean
+    assert "499.159" in html_clean and "124,07" in html_clean and "51,79%" in html_clean

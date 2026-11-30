@@ -272,8 +272,9 @@ metrics:
 
   - name: "biometric_recognition_rate_pct"
     table: "gold_municipality_turn_summary"
-    expression: "ROUND(SUM(biometric_recognized_events) * 100.0 / NULLIF(SUM(biometric_attempt_events), 0), 2)"
-    description: "Razão entre reconhecimentos biométricos e tentativas de leitura registradas."
+    expression: "ROUND(SUM(biometric_recognition_rate_pct * qt_comparecimento) / NULLIF(SUM(qt_comparecimento), 0), 2)"
+    description: "Taxa agregada de reconhecimento biométrico ponderada por comparecimento (~95%)."
+    caveat: "NUNCA divida SUM(biometric_recognized_events) por SUM(biometric_attempt_events): tentativas incluem múltiplas leituras repetidas por eleitor (~4x) e distorcem a taxa para ~25%."
 
   - name: "session_completion_rate_pct"
     table: "gold_session_completeness"
