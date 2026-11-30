@@ -588,7 +588,20 @@ def _render_ztd_chart_html(
     elif k == "sankey":
         encoding = {"source": spec.x, "target": spec.series or spec.x, "value": y0}
     elif k == "heatmap":
-        encoding = {"x": spec.x, "y": spec.series or spec.x, "value": y0}
+        if spec.series:
+            encoding = {"x": spec.x, "y": spec.series, "value": y0}
+        elif len(spec.y) >= 2:
+            rows = [
+                {"_row": r.get(spec.x), "_col": yc, "_val": r.get(yc)}
+                for r in rows
+                for yc in spec.y
+            ]
+            encoding = {"x": "_col", "y": "_row", "value": "_val"}
+        else:
+            raise ChartError(
+                "heatmap exige `series` (para formato longo) ou 2+ colunas numéricas em `y` "
+                "(para matriz larga), evitando uma diagonal vazia."
+            )
     elif k == "scatter":
         encoding = {"x": spec.x, "y": y0}
         if spec.series:
@@ -602,9 +615,17 @@ def _render_ztd_chart_html(
     elif k in ("box", "ridgeline"):
         encoding = {"group": spec.x, "value": y0}
     elif k == "radar":
-        encoding = {"axis": spec.x, "value": y0}
-        if spec.series:
-            encoding["series"] = spec.series
+        if not spec.series and len(spec.y) >= 2:
+            rows = [
+                {"_axis": yc, "_series": r.get(spec.x), "_val": r.get(yc)}
+                for r in rows
+                for yc in spec.y
+            ]
+            encoding = {"axis": "_axis", "value": "_val", "series": "_series"}
+        else:
+            encoding = {"axis": spec.x, "value": y0}
+            if spec.series:
+                encoding["series"] = spec.series
     elif k in ("gauge", "bullet"):
         encoding = {"value": y0}
         if y1:

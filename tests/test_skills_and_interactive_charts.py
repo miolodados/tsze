@@ -231,3 +231,54 @@ def test_donut_uses_label_value_encoding_and_case_insensitive_columns() -> None:
     )
     assert '"label": "NM_VOTAVEL"' in chart.html
     assert '"value": "total_votos"' in chart.html
+
+
+def test_heatmap_and_radar_auto_melt_wide_results() -> None:
+    import pytest
+    from tsze.agent.charts import ChartError
+    from tsze.agent.interactive_charts import InteractiveChartSpec, render_interactive_chart
+    from tsze.execution.models import QueryResult
+
+    res = QueryResult(
+        columns=("regiao", "comparecimento", "abstencao", "biometria"),
+        rows=(("Norte", 78.8, 21.2, 95.7), ("Nordeste", 83.5, 16.5, 92.1)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT regiao, comparecimento, abstencao, biometria FROM gold_municipality_turn_summary",
+        elapsed_ms=5.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    hm = render_interactive_chart(
+        res,
+        InteractiveChartSpec(
+            kind="heatmap",
+            x="regiao",
+            y=("comparecimento", "abstencao", "biometria"),
+            title="Indicadores por Região",
+        ),
+        query_id=1,
+    )
+    assert '"x": "_col"' in hm.html and '"y": "_row"' in hm.html and '"value": "_val"' in hm.html
+    assert '"_col": "abstencao"' in hm.html
+
+    rad = render_interactive_chart(
+        res,
+        InteractiveChartSpec(
+            kind="radar",
+            x="regiao",
+            y=("comparecimento", "abstencao", "biometria"),
+            title="Radar Regional",
+        ),
+        query_id=1,
+    )
+    assert '"axis": "_axis"' in rad.html and '"series": "_series"' in rad.html
+
+    with pytest.raises(ChartError):
+        render_interactive_chart(
+            res,
+            InteractiveChartSpec(kind="heatmap", x="regiao", y=("comparecimento",)),
+            query_id=1,
+        )
