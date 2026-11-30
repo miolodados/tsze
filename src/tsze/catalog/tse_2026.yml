@@ -181,9 +181,9 @@ tables:
       - {name: "biometric_attempt_num", dtype: "TINYINT", description: "Ordem da tentativa biométrica (1, 2, 3, 4...).", nullable: false, is_key: true}
       - {name: "attempt_count", dtype: "BIGINT", description: "Quantidade de eventos desta tentativa.", nullable: false}
       - {name: "total_attempts_uf", dtype: "BIGINT", description: "Total de tentativas biométricas numeradas na UF/turno.", nullable: false}
-      - {name: "percentage", dtype: "DOUBLE", description: "Proporção percentual desta tentativa.", nullable: false}
+      - {name: "percentage", dtype: "DOUBLE", description: "Proporção percentual desta tentativa (já em escala 0–100; NÃO multiplicar por 100).", nullable: false}
       - {name: "cumulative_count", dtype: "BIGINT", description: "Soma acumulada até esta tentativa.", nullable: false}
-      - {name: "cumulative_share", dtype: "DOUBLE", description: "Percentual acumulado até esta tentativa.", nullable: false}
+      - {name: "cumulative_share", dtype: "DOUBLE", description: "Percentual acumulado até esta tentativa (já em escala 0–100; NÃO multiplicar por 100).", nullable: false}
 
   - name: "fact_voting_session"
     layer: "silver"

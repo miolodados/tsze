@@ -72,3 +72,4 @@ description: Matriz de decisão completa dos 30 tipos de visualização interati
 2. **Cores e bandeiras automáticas:** mantenha siglas de estado em maiúsculas (`SP`, `MG`, `RJ`, ...) e siglas de partidos conforme o TSE (`PT`, `PL`, `MDB`, `PSD`, `UNIÃO`, ...) para ativar cores oficiais, mini-bandeiras estaduais (domínio público) e badges TSE automaticamente.
 3. **Cartão de relatório:** preencha sempre `title`, `subtitle` e `takeaway` (1 frase curta com o achado principal + número).
 4. **Prosa enxuta:** entregue o resumo em 2–4 frases ou bullets curtos (nunca escreva `{interactive_chart_id: ...}` no texto) e filtre `uf <> 'ZZ'` quando a pergunta se referir especificamente aos 27 estados brasileiros.
+5. **Recuperação de erro (`CHART_ERROR`):** se `make_interactive_chart` falhar, **nunca repita a mesma chamada com os mesmos argumentos**; ajuste as colunas/`series` ou converta a consulta para formato longo (`grupo`, `indicador`, `valor`) antes de chamar novamente.
