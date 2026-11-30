@@ -31,7 +31,7 @@ description: Matriz de decisão completa dos 30 tipos de visualização interati
 | `slope` | Mudança de posição/tendência entre exatamente dois momentos (1º → 2º turno) | Mostra quem subiu, quem caiu e quem inverteu posição | `x="uf"`, `y=["turno_1", "turno_2"]` |
 | `lollipop` | Ranking limpo de 6 a 20 itens (ex.: Top 15 UFs por biometria) | Muito mais leve e escaneável que barras espessas | `x="uf"`, `y=["taxa_bio"]`, `highlight="SP"` |
 | `pareto` | Concentração / regra 80-20 (ex.: quantos estados concentram 80% dos votos) | Combina barras ordenadas + curva acumulada percentual | `x="uf"`, `y=["votos"]` |
-| `waterfall` | Decomposição de um total em parcelas positivas/negativas (aptos → comparecimento → abstenção) | Mostra quanto cada etapa soma ou subtrai do total | `x="etapa"`, `y=["eleitores"]` |
+| `waterfall` | Decomposição de um total em parcelas positivas/negativas (ex.: Aptos `+158M` → Abstenções `-30M` → Comparecimento `=128M`) | Mostra quanto cada etapa soma ou subtrai (use valor **negativo** para deduções/abstenções e coluna `series="tipo"` com `'start'`, `'delta'`, `'total'`) | `x="etapa"`, `y=["valor"]`, `series="tipo"` |
 | `radar` | Perfil multidimensional (3 a 6 indicadores por modelo de urna ou região) | Revela equilíbrio ou assimetria entre múltiplas métricas simultâneas | `x="indicador"`, `y=["score"]`, `series="modelo"` |
 
 ### Proporção & Hierarquia
@@ -71,4 +71,5 @@ description: Matriz de decisão completa dos 30 tipos de visualização interati
 1. **Sempre passe `query_id`** quando executar mais de um `run_query` na mesma resposta (evita sobrescrita entre 1º e 2º turnos).
 2. **Cores e bandeiras automáticas:** mantenha siglas de estado em maiúsculas (`SP`, `MG`, `RJ`, ...) e siglas de partidos conforme o TSE (`PT`, `PL`, `MDB`, `PSD`, `UNIÃO`, ...) para ativar cores oficiais, mini-bandeiras estaduais (domínio público) e badges TSE automaticamente.
 3. **Cartão de relatório:** preencha sempre `title`, `subtitle` e `takeaway` (1 frase curta com o achado principal + número).
-4. **Prosa enxuta:** entregue o resumo em 2–4 frases ou bullets curtos e deixe o usuário explorar os detalhes no gráfico interativo.
+4. **Prosa enxuta:** entregue o resumo em 2–4 frases ou bullets curtos (nunca escreva `{interactive_chart_id: ...}` no texto) e filtre `uf <> 'ZZ'` quando a pergunta se referir especificamente aos 27 estados brasileiros.
+5. **Recuperação de erro (`CHART_ERROR`):** se `make_interactive_chart` falhar, **nunca repita a mesma chamada com os mesmos argumentos**; ajuste as colunas/`series` ou converta a consulta para formato longo (`grupo`, `indicador`, `valor`) antes de chamar novamente.

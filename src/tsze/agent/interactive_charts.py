@@ -64,7 +64,7 @@ ZTD_CHART_KINDS: tuple[str, ...] = (
 )
 
 INTERACTIVE_CHART_KINDS: tuple[str, ...] = ("brazil_map", *ZTD_CHART_KINDS)
-MAX_INTERACTIVE_ROWS = 4000
+MAX_INTERACTIVE_ROWS = 6000
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +154,12 @@ def parse_interactive_chart_spec(raw: dict[str, Any]) -> InteractiveChartSpec:
     if isinstance(raw_y, str):
         y_list = [p.strip() for p in raw_y.split(",") if p.strip()]
     elif isinstance(raw_y, list):
-        y_list = [str(p).strip() for p in raw_y if str(p).strip()]
+        y_list = [
+            part.strip()
+            for item in raw_y
+            for part in str(item).split(",")
+            if part.strip()
+        ]
     else:
         y_list = []
     if not y_list:
@@ -581,30 +586,82 @@ def _render_ztd_chart_html(
         encoding = {"label": spec.x, "x": spec.series or spec.x, "value": y0}
     elif k == "waterfall":
         encoding = {"label": spec.x, "value": y0}
-        if spec.series:
-            encoding["type"] = spec.series
+        wf_type = spec.series
+        if not wf_type and rows:
+            for cand in ("tipo", "type", "step_type", "etapa_tipo"):
+                hit = next((c for c in rows[0] if c.lower() == cand), None)
+                if hit is not None:
+                    wf_type = hit
+                    break
+        if wf_type:
+            encoding["type"] = wf_type
     elif k in ("treemap", "sunburst"):
         encoding = {"group": spec.series or spec.x, "label": spec.x, "value": y0}
     elif k == "sankey":
         encoding = {"source": spec.x, "target": spec.series or spec.x, "value": y0}
     elif k == "heatmap":
-        encoding = {"x": spec.x, "y": spec.series or spec.x, "value": y0}
+        same_axis = bool(spec.series and spec.series.lower() == spec.x.lower())
+        if spec.series and not same_axis:
+            encoding = {"x": spec.x, "y": spec.series, "value": y0}
+        elif len(spec.y) >= 2:
+            rows = [
+                {"_row": r.get(spec.x), "_col": yc, "_val": r.get(yc)}
+                for r in rows
+                for yc in spec.y
+            ]
+            encoding = {"x": "_col", "y": "_row", "value": "_val"}
+        else:
+            raise ChartError(
+                "heatmap exige `series` distinta de `x` (formato longo) ou 2+ colunas numéricas em `y` "
+                "(matriz larga), evitando uma diagonal vazia."
+            )
     elif k == "scatter":
         encoding = {"x": spec.x, "y": y0}
-        if spec.series:
-            encoding["label"] = spec.series
+        lbl = spec.series
+        if not lbl and rows:
+            used = {spec.x, *spec.y}
+            lbl = next((c for c, v in rows[0].items() if c not in used and isinstance(v, str)), None)
+        if lbl:
+            encoding["label"] = lbl
     elif k == "bubble":
         encoding = {"x": spec.x, "y": y0, "size": y1 or y0}
-        if spec.series:
-            encoding["label"] = spec.series
+        lbl = spec.series
+        if not lbl and rows:
+            used = {spec.x, *spec.y}
+            lbl = next((c for c, v in rows[0].items() if c not in used and isinstance(v, str)), None)
+        if lbl:
+            encoding["label"] = lbl
     elif k == "histogram":
         encoding = {"value": y0}
     elif k in ("box", "ridgeline"):
         encoding = {"group": spec.x, "value": y0}
     elif k == "radar":
-        encoding = {"axis": spec.x, "value": y0}
-        if spec.series:
-            encoding["series"] = spec.series
+        same_axis = bool(spec.series and spec.series.lower() == spec.x.lower())
+        if (not spec.series or same_axis) and len(spec.y) >= 2:
+            # Se as colunas tiverem escalas muito diferentes (razão > 10x), normaliza cada eixo para 0-100
+            col_max: dict[str, float] = {}
+            for yc in spec.y:
+                vals_c = [abs(v) for r in rows if (v := _to_float(r.get(yc))) is not None]
+                col_max[yc] = max(vals_c) if vals_c else 0.0
+            pos_maxes = [m for m in col_max.values() if m > 0]
+            normalize_radar = bool(pos_maxes and (max(pos_maxes) / min(pos_maxes) > 10.0))
+            melted_rad: list[dict[str, Any]] = []
+            for r in rows:
+                for yc in spec.y:
+                    raw_v = _to_float(r.get(yc))
+                    if normalize_radar and raw_v is not None and col_max[yc] > 0:
+                        val_out: Any = round((raw_v / col_max[yc]) * 100.0, 1)
+                        axis_lbl = f"{yc} (idx 0-100)"
+                    else:
+                        val_out = r.get(yc)
+                        axis_lbl = yc
+                    melted_rad.append({"_axis": axis_lbl, "_series": r.get(spec.x), "_val": val_out})
+            rows = melted_rad
+            encoding = {"axis": "_axis", "value": "_val", "series": "_series"}
+        else:
+            encoding = {"axis": spec.x, "value": y0}
+            if spec.series:
+                encoding["series"] = spec.series
     elif k in ("gauge", "bullet"):
         encoding = {"value": y0}
         if y1:
@@ -626,7 +683,7 @@ def _render_ztd_chart_html(
         options["stack"] = spec.stack
     elif spec.kind == "area" and (spec.series or len(spec.y) > 1):
         options["stack"] = "stacked"
-    if entity_colors:
+    if entity_colors and entity_type == "party":
         options["colors"] = list(entity_colors.values())
 
     ztd_spec: dict[str, Any] = {

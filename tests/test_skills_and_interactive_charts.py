@@ -231,3 +231,208 @@ def test_donut_uses_label_value_encoding_and_case_insensitive_columns() -> None:
     )
     assert '"label": "NM_VOTAVEL"' in chart.html
     assert '"value": "total_votos"' in chart.html
+
+
+def test_heatmap_and_radar_auto_melt_wide_results() -> None:
+    import pytest
+    from tsze.agent.charts import ChartError
+    from tsze.agent.interactive_charts import InteractiveChartSpec, render_interactive_chart
+    from tsze.execution.models import QueryResult
+
+    res = QueryResult(
+        columns=("regiao", "comparecimento", "abstencao", "biometria"),
+        rows=(("Norte", 78.8, 21.2, 95.7), ("Nordeste", 83.5, 16.5, 92.1)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT regiao, comparecimento, abstencao, biometria FROM gold_municipality_turn_summary",
+        elapsed_ms=5.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    hm = render_interactive_chart(
+        res,
+        InteractiveChartSpec(
+            kind="heatmap",
+            x="regiao",
+            y=("comparecimento", "abstencao", "biometria"),
+            title="Indicadores por Região",
+        ),
+        query_id=1,
+    )
+    assert '"x": "_col"' in hm.html and '"y": "_row"' in hm.html and '"value": "_val"' in hm.html
+    assert '"_col": "abstencao"' in hm.html
+
+    rad = render_interactive_chart(
+        res,
+        InteractiveChartSpec(
+            kind="radar",
+            x="regiao",
+            y=("comparecimento", "abstencao", "biometria"),
+            title="Radar Regional",
+        ),
+        query_id=1,
+    )
+    assert '"axis": "_axis"' in rad.html and '"series": "_series"' in rad.html
+
+    with pytest.raises(ChartError):
+        render_interactive_chart(
+            res,
+            InteractiveChartSpec(kind="heatmap", x="regiao", y=("comparecimento",)),
+            query_id=1,
+        )
+
+
+def test_audit_fixes_comma_y_radar_same_series_bubble_label_and_stray_placeholder() -> None:
+    from tsze.agent.interactive_charts import (
+        InteractiveChartSpec,
+        parse_interactive_chart_spec,
+        render_interactive_chart,
+    )
+    from tsze.agent.render import markdown_to_html
+    from tsze.execution.models import QueryResult
+
+    # 1. Comma-separated string inside a 1-element list for `y`
+    parsed = parse_interactive_chart_spec(
+        {"kind": "heatmap", "x": "regiao", "y": ["comp, abst, bio"]}
+    )
+    assert parsed.y == ("comp", "abst", "bio")
+
+    # 2. Radar auto-melt even when series == x
+    res_rad = QueryResult(
+        columns=("urna_model_desc", "avg_bio", "avg_manual", "swap_pct"),
+        rows=(("UE 2022", 96.5, 6.3, 0.25), ("UE 2020", 96.3, 6.4, 0.46)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    rad = render_interactive_chart(
+        res_rad,
+        InteractiveChartSpec(
+            kind="radar",
+            x="urna_model_desc",
+            y=("avg_bio", "avg_manual", "swap_pct"),
+            series="urna_model_desc",
+        ),
+        query_id=1,
+    )
+    assert '"axis": "_axis"' in rad.html and '"series": "_series"' in rad.html
+
+    # 3. Bubble auto-detects unused string column `uf` as `label`
+    res_bub = QueryResult(
+        columns=("uf", "cobertura", "reconhecimento", "aptos"),
+        rows=(("SP", 85.0, 96.0, 34000000), ("MG", 91.0, 95.5, 16000000)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    bub = render_interactive_chart(
+        res_bub,
+        InteractiveChartSpec(
+            kind="bubble",
+            x="cobertura",
+            y=("reconhecimento", "aptos"),
+        ),
+        query_id=1,
+    )
+    assert '"label": "uf"' in bub.html
+
+    # 4. State colors do NOT flatten lollipop bars (only party colors injected)
+    lol = render_interactive_chart(
+        res_bub,
+        InteractiveChartSpec(kind="lollipop", x="uf", y=("cobertura",)),
+        query_id=1,
+    )
+    assert '"colors":' not in lol.html
+
+    # 5. Stray {interactive_chart_id: 1} stripped from rendered Markdown
+    rendered_md = markdown_to_html("Veja abaixo:\n\n{interactive_chart_id: 1}\n\nPronto.")
+    assert "interactive_chart_id" not in rendered_md
+
+
+def test_repeated_load_skill_does_not_abort_and_waterfall_radar_latex_fixes(
+    mini_dataset_root: Path,
+) -> None:
+    from tsze.agent.interactive_charts import InteractiveChartSpec, render_interactive_chart
+    from tsze.agent.render import markdown_to_html
+    from tsze.execution.models import QueryResult
+
+    # 1. Repeated load_skill returns cached_hint instead of ABSTAINED
+    catalog = load_default_catalog()
+    provider = MockLLMProvider(
+        [
+            MockLLMProvider.tool_call_response(
+                ToolCall("s1", "load_skill", {"skill_name": "ztd-charts"})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall("s2", "load_skill", {"skill_name": "ztd-charts"})
+            ),
+            MockLLMProvider.tool_call_response(
+                ToolCall(
+                    "q1",
+                    "run_query",
+                    {"sql": "SELECT turn, COUNT(*) AS n FROM dim_election GROUP BY turn"},
+                )
+            ),
+            MockLLMProvider.text_response("Resposta concluída mesmo após load_skill repetido."),
+        ]
+    )
+    with DuckDBExecutor(dataset_root=mini_dataset_root, catalog=catalog) as ex:
+        ans = TSZeAgent(catalog=catalog, executor=ex, provider=provider).ask("Teste")
+    assert ans.status == AnswerStatus.ANSWERED
+
+    # 2. Waterfall auto-detects `tipo` column even if `series` omitted
+    res_wf = QueryResult(
+        columns=("etapa", "valor", "tipo"),
+        rows=(("Aptos", 158743025, "start"), ("Abstenções", -30507782, "delta"), ("Comparecimento", 128235243, "total")),
+        row_count=3,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    wf = render_interactive_chart(
+        res_wf,
+        InteractiveChartSpec(kind="waterfall", x="etapa", y=("valor",)),
+        query_id=1,
+    )
+    assert '"type": "tipo"' in wf.html
+
+    # 3. Radar auto-normalizes when axis scales differ by >10x (e.g. 345 vs 2.4)
+    res_rad = QueryResult(
+        columns=("regiao", "invalid_per_1k", "inactivity_per_1k"),
+        rows=(("Norte", 345.0, 4.49), ("Sul", 180.0, 2.39)),
+        row_count=2,
+        truncated=False,
+        truncation_reason=None,
+        executed_sql="SELECT 1",
+        elapsed_ms=1.0,
+        dataset_handle="daniellmattos/tse-eleicoes-dados-v2",
+        dataset_version="2.0.0",
+        schema_version="2026.2.0",
+    )
+    rad = render_interactive_chart(
+        res_rad,
+        InteractiveChartSpec(kind="radar", x="regiao", y=("invalid_per_1k", "inactivity_per_1k")),
+        query_id=1,
+    )
+    assert "(idx 0-100)" in rad.html and "100.0" in rad.html
+
+    # 4. Inline LaTeX number wrappers stripped in render.py
+    html_clean = markdown_to_html("Seções normais ($499.159$ seções | $124,07$ milhões | $51,79%$).")
+    assert "$499.159$" not in html_clean
+    assert "499.159" in html_clean and "124,07" in html_clean and "51,79%" in html_clean

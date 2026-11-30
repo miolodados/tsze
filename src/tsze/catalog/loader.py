@@ -250,10 +250,11 @@ _KNOWN_DISCOVERED_DESCRIPTIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     ),
     "fact_boletim_urna": (
         "Um registro de Boletim de Urna oficial por seção, cargo e partido/candidato (56/56 partições turn×uf completas)",
-        "FONTE CANÔNICA E COMPLETA (Bronze) para resultados nominais, totais de votos por candidato/partido, vencedor e margem em todo o Brasil (1º e 2º turnos, 27 UFs + ZZ). Use `cd_cargo_pergunta = 1` para Presidente.",
+        "FONTE CANÔNICA E COMPLETA (Bronze) para resultados nominais, totais de votos por candidato/partido, vencedor e margem em todo o Brasil (1º e 2º turnos, 27 UFs + ZZ). Use `CD_CARGO_PERGUNTA = 1` (Presidente) e `DS_TIPO_VOTAVEL = 'Nominal'` (Title Case; outros valores: `'Branco'`, `'Nulo'`).",
         (
             "Prefira SEMPRE `fact_boletim_urna` (56/56 partições) em vez de `fact_votacao_secao` para resultados nacionais ou de 2º turno.",
-            "Tabela Bronze volumosa: filtre sempre por `turn`, `cd_cargo_pergunta` e/ou `uf` antes de agregar.",
+            "Os valores exatos de `DS_TIPO_VOTAVEL` são `'Nominal'`, `'Branco'` e `'Nulo'` (não use `'NOMINAL'` em maiúsculas). Percentuais eleitorais oficiais do TSE dividem pelo total de votos válidos (`DS_TIPO_VOTAVEL = 'Nominal'`), não pelo comparecimento total.",
+            "Tabela Bronze volumosa: filtre sempre por `turn`, `CD_CARGO_PERGUNTA` e/ou `uf` antes de agregar.",
         ),
     ),
     "fact_votacao_secao": (

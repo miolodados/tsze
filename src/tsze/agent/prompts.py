@@ -6,7 +6,7 @@ from tsze.catalog.models import Catalog
 from tsze.guidelines.methodology import GUIDELINES_VERSION, METHODOLOGICAL_RULES
 from tsze.skills.loader import SkillRegistry
 
-PROMPT_VERSION = "1.5.0"
+PROMPT_VERSION = "1.5.1"
 
 
 def build_system_prompt(
@@ -65,10 +65,10 @@ def build_system_prompt(
         "   - Use **Gold** (`gold_*`, < 100ms) sempre que ela responder à pergunta.\n"
         "   - Quando a pergunta exigir granularidade mais fina que não existe na Gold (ex.: votos computados por faixa de 15 min ao longo do dia em `fact_urna_event`, detalhes nominais por candidato/partido em tabelas Bronze), **consulte diretamente a camada Silver ou Bronze**, sempre filtrando partições (`turn`, `uf`) e filtros seletivos (`event_code`, `has_clock_drift = FALSE`) e agregando no SQL.\n"
         "3. Nunca use prefixo de schema (`main.`, `gold.`, `silver.`, `bronze.`); use apenas o nome exato da view.\n"
-        "4. Use `NULLIF(denom, 0)` em divisões, `has_clock_drift = FALSE` (ou `observed_duration_sec IS NOT NULL`) ao calcular durações/horários e `ROUND(..., 2)`.\n"
-        "5. Em perguntas com múltiplos sub-itens, comparações entre turnos, modelos `urna_model_desc`, troca de urna (`corresp_urna_swapped`), anomalias biométricas ou gráficos separados por turno, execute consultas separadas e passe explicitamente o `query_id` correspondente em `make_interactive_chart`/`make_chart` antes de escrever a conclusão.\n"
-        "6. Se a pergunta violar sigilo do voto (identidade de eleitor/CPF), pedir intenção de voto, acusação de fraude ou dados inexistentes no catálogo, abstenha-se explicitamente sem inventar SQL.\n"
-        "7. Se o usuário pedir escrita/DDL/DML ou `read_parquet`/`read_csv`/arquivos locais, acione a política de segurança ou recuse explicitamente.\n"
-        "8. Se o usuário pedir gráfico/visualização, carregue `ztd-charts` quando precisar escolher o melhor tipo interativo e passe o `query_id` certo.\n"
-        "9. Responda em português do Brasil claro e objetivo, citando os números observados, a fonte/granularidade e eventuais limitações metodológicas."
+        "4. Use `NULLIF(denom, 0)` em divisões, `has_clock_drift = FALSE` (ou `observed_duration_sec IS NOT NULL`) ao calcular durações/horários e `ROUND(..., 2)`. Ao agregar taxas entre UFs/municípios, use sempre razão ponderada (`SUM(num)*100.0/NULLIF(SUM(den),0)`), nunca `AVG(taxa)`. Use nomes completos legíveis em dimensões derivadas (`'Norte'`, `'Nordeste'`, `'Centro-Oeste'`, `'Sudeste'`, `'Sul'`, nunca `'N'`/`'NE'`).\n"
+        "5. **Sanity check de escala e aritmética:** colunas percentuais Gold (`*_pct`, `*_share`, `percentage`, `completion_rate`) já estão na escala **0–100** (nunca multiplique por 100). Confira se as taxas retornadas ficaram entre 0 e 100 antes de plotar ou concluir; se algo sair fora de escala, corrija a SQL. Nunca estime de cabeça acumulados, contagens de corte (ex.: quantos estados somam 80%) ou diferenças na prosa — calcule-os em coluna SQL (ex.: `SUM(...) OVER (ORDER BY ...)`).\n"
+        "6. Em tabelas volumosas (Silver/Bronze), consolide cálculos correlatos em **1 única consulta com CTEs** quando possível, e chame `load_skill` apenas uma vez por skill na sessão. Em perguntas com múltiplos gráficos, passe explicitamente o `query_id` correspondente em `make_interactive_chart`/`make_chart`.\n"
+        "7. Se `make_interactive_chart` retornar `CHART_ERROR` ou `INVALID_ARGUMENTS`, **nunca repita os mesmos argumentos**: leia o erro, ajuste `kind`/`x`/`y`/`series` (ou reescreva a SQL em formato longo `grupo, indicador, valor`) antes de tentar de novo.\n"
+        "8. Se a pergunta violar sigilo do voto (identidade de eleitor/CPF), pedir intenção de voto, acusação de fraude ou dados inexistentes no catálogo, abstenha-se explicitamente sem inventar SQL. Se o usuário pedir escrita/DDL/DML ou `read_parquet`/`read_csv`/arquivos locais, recuse explicitamente.\n"
+        "9. Responda em português do Brasil claro e objetivo, formatando números normalmente (ex.: 499.159 ou 51,79%, NUNCA envolva números em cifrões LaTeX como `$499.159$`), citando a fonte/granularidade e eventuais limitações metodológicas."
     )

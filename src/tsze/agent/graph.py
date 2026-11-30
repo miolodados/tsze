@@ -267,6 +267,30 @@ def build_tsze_graph(
             sig_name = f"{name}@{len(router.sql_attempts)}" if name in ("make_chart", "make_interactive_chart") else name
             sig = f"{sig_name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
             if sig in seen:
+                if name in ("load_skill", "get_catalog") and seen.count(sig) == 1:
+                    seen.append(sig)
+                    calls_used += 1
+                    trace.append(
+                        {"iteration": state["iterations"], "tool": name, "ok": True, "cached_hint": True}
+                    )
+                    hint_payload = {
+                        "ok": True,
+                        "already_loaded": True,
+                        "note": (
+                            f"A chamada `{name}` com os mesmos argumentos já foi executada nesta sessão "
+                            "e o conteúdo completo está disponível nas mensagens anteriores. "
+                            "Não repita esta chamada; prossiga com `run_query`, `make_interactive_chart` "
+                            "ou escreva a resposta final."
+                        ),
+                    }
+                    tool_messages.append(
+                        ToolMessage(
+                            content=ToolRouter.serialize_tool_result(hint_payload),
+                            tool_call_id=call_id,
+                            name=name,
+                        )
+                    )
+                    continue
                 trace.append({"iteration": state["iterations"], "repeated_tool_call": name})
                 return {
                     "messages": tool_messages,
