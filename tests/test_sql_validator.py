@@ -87,3 +87,25 @@ def test_validator_allows_logical_connectors_and_analytical_aggregates(
     q = validator.validate(sql)
     assert "gold_section_turn_summary" in q.tables_used
     assert q.applied_limit == 50
+
+
+def test_validator_allows_duckdb_temporal_string_and_stat_functions(
+    validator: SQLValidator,
+) -> None:
+    sql = (
+        "SELECT uf, "
+        "DATE_TRUNC('hour', first_event_ts) AS hora_trunc, "
+        "TIME_BUCKET(INTERVAL '15 minutes', first_event_ts) AS faixa_15m, "
+        "STRFTIME(first_event_ts, '%H:%M') AS hora_fmt, "
+        "STRING_AGG(DISTINCT session_final_state, ',') AS estados, "
+        "APPROX_COUNT_DISTINCT(municipio_code) AS munis_aprox, "
+        "QUANTILE(observed_duration_sec, 0.9) AS p90_sec, "
+        "LPAD(CAST(zone_num AS VARCHAR), 4, '0') AS zona_pad, "
+        "PERCENT_RANK() OVER (ORDER BY COUNT(*)) AS pct_rank "
+        "FROM gold_section_turn_summary "
+        "WHERE REGEXP_MATCHES(uf, '^[A-Z]{2}$') AND STRPOS(municipio_name, 'SAO') >= 0 "
+        "GROUP BY uf, hora_trunc, faixa_15m, hora_fmt, zona_pad"
+    )
+    q = validator.validate(sql)
+    assert "gold_section_turn_summary" in q.tables_used
+    assert q.applied_limit == 50
