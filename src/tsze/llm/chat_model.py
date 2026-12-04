@@ -168,6 +168,7 @@ def create_chat_model(
     max_retries: int = 2,
     allow_kaggle_secrets: bool = True,
     include_thoughts: bool = False,
+    thinking_level: str | None = None,
     provider: str | None = None,
     base_url: str | None = None,
 ) -> BaseChatModel:
@@ -226,8 +227,21 @@ def create_chat_model(
             "Chave de API ausente. Defina GEMINI_API_KEY, GOOGLE_API_KEY ou GOOGLE_AI_STUDIO."
         )
     extra_kwargs: dict[str, Any] = {}
-    if include_thoughts:
-        extra_kwargs["include_thoughts"] = True
+    if include_thoughts or thinking_level is not None:
+        thinking_cfg: dict[str, Any] = {}
+        if include_thoughts:
+            thinking_cfg["include_thoughts"] = True
+        if thinking_level is not None:
+            lvl = thinking_level.strip().lower()
+            if lvl:
+                thinking_cfg["thinking_level"] = lvl
+        elif include_thoughts and "flash-lite" in model.lower():
+            # Flash-Lite defaults to minimal/off thinking; explicitly enable so thoughts appear
+            if "2.5" in model:
+                thinking_cfg["thinking_budget"] = 4096
+            else:
+                thinking_cfg["thinking_level"] = "medium"
+        extra_kwargs["thinking_config"] = thinking_cfg
     return ChatGoogleGenerativeAI(
         model=model,
         google_api_key=resolved_key,

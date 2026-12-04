@@ -395,3 +395,33 @@ def test_make_chart_rejects_duplicate_chart_on_same_query_id_even_with_different
         t for t in ans.trace if t.get("tool") == "make_chart" and t.get("error_code") == "CHART_ERROR"
     ]
     assert len(dup_errors) == 1
+
+
+def test_gemini_thinking_level_and_flash_lite_auto_enable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyFAKE_KEY_FOR_UNIT_TEST_ONLY_12345")
+
+    m_lite3 = create_chat_model(
+        model="gemini-3.5-flash-lite", provider="gemini", include_thoughts=True
+    )
+    cfg3 = getattr(m_lite3, "thinking_config", None) or {}
+    assert cfg3.get("include_thoughts") is True
+    assert cfg3.get("thinking_level") == "medium"
+
+    m_lite25 = create_chat_model(
+        model="gemini-2.5-flash-lite", provider="gemini", include_thoughts=True
+    )
+    cfg25 = getattr(m_lite25, "thinking_config", None) or {}
+    assert cfg25.get("include_thoughts") is True
+    assert cfg25.get("thinking_budget") == 4096
+
+    m_custom = create_chat_model(
+        model="gemini-3.6-flash",
+        provider="gemini",
+        include_thoughts=True,
+        thinking_level="high",
+    )
+    cfg_hi = getattr(m_custom, "thinking_config", None) or {}
+    assert cfg_hi.get("include_thoughts") is True
+    assert cfg_hi.get("thinking_level") == "high"
