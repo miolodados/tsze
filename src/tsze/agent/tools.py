@@ -165,19 +165,23 @@ class ToolRouter:
         executor: DuckDBExecutor,
         *,
         skill_registry: SkillRegistry | None = None,
+        initial_query_results: dict[int, QueryResult] | None = None,
+        initial_loaded_skills: list[str] | None = None,
     ) -> None:
         self.catalog = catalog
         self.executor = executor
         self.skill_registry = (
             skill_registry if skill_registry is not None else load_default_skill_registry()
         )
-        self.last_query_result: QueryResult | None = None
-        self.query_results: dict[int, QueryResult] = {}
+        self.query_results: dict[int, QueryResult] = dict(initial_query_results or {})
+        self.last_query_result: QueryResult | None = (
+            self.query_results[max(self.query_results)] if self.query_results else None
+        )
         self._chart_signatures: set[tuple[str, int, str, str, tuple[str, ...], str | None]] = set()
         self.sql_attempts: list[dict[str, Any]] = []
         self.charts: list[ChartImage] = []
         self.interactive_charts: list[InteractiveChart] = []
-        self.loaded_skills: list[str] = []
+        self.loaded_skills: list[str] = list(initial_loaded_skills or [])
 
     def _resolve_query_result(
         self, raw_qid: Any
@@ -444,7 +448,7 @@ class ToolRouter:
                     "executed_sql": validated.sql,
                 }
 
-            query_id = len(self.query_results) + 1
+            query_id = max(self.query_results, default=0) + 1
             self.query_results[query_id] = result
             self.last_query_result = result
             self.sql_attempts.append(

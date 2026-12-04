@@ -48,6 +48,7 @@ from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from tsze.agent.compaction import compact_messages_for_llm
 from tsze.agent.tools import ToolRouter, build_langchain_tools
 from tsze.llm.chat_model import extract_message_thoughts, extract_token_usage
 from tsze.llm.gemini_provider import redact_secrets
@@ -142,6 +143,7 @@ def build_tsze_graph(
     max_total_tokens: int,
     start_time: float,
     retry_budget_seconds: float = 600.0,
+    auto_compact_context: bool = True,
 ) -> Any:
     """Constrói e compila o `StateGraph` de raciocínio SQL auditável em DuckDB."""
     tools: list[BaseTool] = build_langchain_tools(router)
@@ -173,11 +175,20 @@ def build_tsze_graph(
         retry_started = time.monotonic()
         retry_attempt = 0
 
-        logger.info("[iter %d] Enviando %d mensagem(ns) ao LLM...", next_iter, len(state["messages"]))
+        llm_messages = state["messages"]
+        if auto_compact_context:
+            llm_messages, saved_chars = compact_messages_for_llm(llm_messages)
+            if saved_chars > 0:
+                logger.info(
+                    "[iter %d] Compactação segura economizou %d chars de contexto",
+                    next_iter,
+                    saved_chars,
+                )
+        logger.info("[iter %d] Enviando %d mensagem(ns) ao LLM...", next_iter, len(llm_messages))
         _llm_t0 = time.monotonic()
         while True:
             try:
-                ai_msg = bound_model.invoke(state["messages"])
+                ai_msg = bound_model.invoke(llm_messages)
                 break
             except LLMError as exc:
                 last_msg = redact_secrets(exc.message)
