@@ -16,6 +16,7 @@ from tsze.agent.charts import (
     auto_chart_spec,
     render_chart_png,
 )
+from tsze.agent.compaction import SessionCache, build_continuation_context
 from tsze.agent.graph import build_tsze_graph, describe_graph_ascii
 from tsze.agent.interactive_charts import InteractiveChart
 from tsze.agent.prompts import PROMPT_VERSION, build_system_prompt
@@ -54,6 +55,7 @@ class AgentConfig:
     max_output_tokens: int = 4096
     prefer_interactive_charts: bool = False
     enable_skills: bool = True
+    auto_compact_context: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,7 @@ class AgentAnswer:
     charts: tuple[ChartImage, ...] = field(default_factory=tuple)
     interactive_charts: tuple[InteractiveChart, ...] = field(default_factory=tuple)
     loaded_skills: tuple[str, ...] = field(default_factory=tuple)
+    continued_from_turn: int = 0
 
     def plot(self, kind: str = "bar", title: str = "") -> ChartImage:
         """Gera um gráfico direto do resultado (x = 1ª coluna, y = colunas numéricas)."""
@@ -196,6 +199,7 @@ class TSZeAgent:
             else (load_default_skill_registry() if self.config.enable_skills else None)
         )
         self._server_proc: Any = None
+        self._session = SessionCache()
         if chat_model is not None:
             self.chat_model = chat_model
             self._provider_name = (
@@ -243,6 +247,7 @@ class TSZeAgent:
         t0: float,
         trace: list[dict[str, object]],
         thoughts: list[str] | None = None,
+        continued_from_turn: int = 0,
     ) -> AgentAnswer:
         res = router.last_query_result
         executed_sql = res.executed_sql if res is not None else None
@@ -280,6 +285,7 @@ class TSZeAgent:
             charts=tuple(router.charts),
             interactive_charts=tuple(router.interactive_charts),
             loaded_skills=tuple(router.loaded_skills),
+            continued_from_turn=continued_from_turn,
         )
 
     @traceable(name="tsze.agent.ask", run_type="chain")
@@ -296,14 +302,38 @@ class TSZeAgent:
                 pass
             self._server_proc = None
 
+    def reset(self) -> None:
+        """Limpa o cache local de sessão usado por `tsze.continua(...)`."""
+        self._session.clear()
+
     def pergunta(self, question: str) -> AgentAnswer:
-        """Atalho em português para `ask(question)`; em notebooks, dispensa `display(...)`."""
+        """Inicia uma nova pergunta isolada (reseta a sessão anterior e salva o snapshot)."""
         return self.ask(question)
 
+    def continua(self, question: str) -> AgentAnswer:
+        """Continua a conversa a partir do cache da última pergunta e seus `query_id`s."""
+        return self._run_turn(question, use_session=True)
+
+    continue_conversation = continua
+
     def ask(self, question: str) -> AgentAnswer:
-        """Executa a pergunta em português através do grafo LangGraph com limites estritos."""
+        """Executa uma nova pergunta em português (stateless, atualizando o cache local)."""
+        return self._run_turn(question, use_session=False)
+
+    def _run_turn(self, question: str, *, use_session: bool) -> AgentAnswer:
+        """Executa um turno no grafo LangGraph, opcionalmente herdando `self._session`."""
         t0 = time.monotonic()
-        router = ToolRouter(self.catalog, self.executor, skill_registry=self.skill_registry)
+        if not use_session:
+            self._session.clear()
+
+        continued_from = len(self._session.turns) if use_session else 0
+        router = ToolRouter(
+            self.catalog,
+            self.executor,
+            skill_registry=self.skill_registry,
+            initial_query_results=self._session.query_results if use_session else None,
+            initial_loaded_skills=self._session.loaded_skills if use_session else None,
+        )
 
         if not isinstance(question, str) or not question.strip():
             return self._build_answer(
@@ -316,6 +346,7 @@ class TSZeAgent:
                 total_tokens=0,
                 t0=t0,
                 trace=[],
+                continued_from_turn=continued_from,
             )
 
         graph = build_tsze_graph(
@@ -327,6 +358,7 @@ class TSZeAgent:
             max_duration_seconds=self.config.max_duration_seconds,
             retry_budget_seconds=self.config.retry_budget_seconds,
             max_total_tokens=self.config.max_total_tokens,
+            auto_compact_context=self.config.auto_compact_context,
             start_time=t0,
         )
 
@@ -336,11 +368,15 @@ class TSZeAgent:
             prefer_interactive_charts=self.config.prefer_interactive_charts,
         )
 
+        init_messages: list[Any] = [SystemMessage(content=system_prompt)]
+        if use_session and self._session.turns:
+            cont_block = build_continuation_context(self._session)
+            if cont_block:
+                init_messages.append(SystemMessage(content=cont_block))
+        init_messages.append(HumanMessage(content=question.strip()))
+
         initial_state = {
-            "messages": [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=question.strip()),
-            ],
+            "messages": init_messages,
             "iterations": 0,
             "tool_calls_used": 0,
             "sql_failures": 0,
@@ -393,7 +429,7 @@ class TSZeAgent:
         else:
             status = AnswerStatus.ANSWERED
 
-        return self._build_answer(
+        answer = self._build_answer(
             question=question,
             status=status,
             conclusion=text or "Nenhuma conclusão textual fornecida pelo modelo.",
@@ -404,4 +440,14 @@ class TSZeAgent:
             t0=t0,
             trace=trace,
             thoughts=thoughts,
+            continued_from_turn=continued_from,
         )
+        self._session.record_turn(
+            question=question,
+            conclusion=answer.conclusion,
+            status=answer.status.value,
+            executed_sqls=answer.executed_sqls,
+            query_results=router.query_results,
+            loaded_skills=router.loaded_skills,
+        )
+        return answer
